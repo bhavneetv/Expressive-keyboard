@@ -255,6 +255,7 @@ data class KeyboardSettings(
     val showSuggestions: Boolean = true,
     val emojiSuggestions: Boolean = true,
     val idleAiSuggestion: Boolean = false,
+    val idleAiDelaySec: Float = 5f,
     val inlineCalculator: Boolean = true,
     val showMicButton: Boolean = true,
     /** Что делает правая кнопка верхней панели: VOICE (микрофон), EMOJI, CLIPBOARD, TRANSLATE, GIF, UNDO, HIDE. */
@@ -448,6 +449,8 @@ data class KeyboardSettings(
     val emojiReturnToKeyboard: Boolean = false,
     /** После пробела или апострофа на странице «?123» / «=\<» автоматически возвращаться к буквам. */
     val symbolsReturnToKeyboard: Boolean = false,
+    /** После вставки символа из другого меню (плагины, символы кода) автоматически возвращаться к обычной клавиатуре. */
+    val symbolMenuReturnToKeyboard: Boolean = false,
     // --- интерфейс ---
     val appLanguage: String = "SYSTEM",           // SYSTEM | ru | en
     val designStyle: String = "EXPRESSIVE",
@@ -743,6 +746,7 @@ object KeyboardPrefs {
             showSuggestions = p.getBoolean("show_suggestions", true),
             emojiSuggestions = p.getBoolean("emoji_suggestions", true),
             idleAiSuggestion = p.getBoolean("idle_ai_suggestion", false),
+            idleAiDelaySec = p.getFloat("idle_ai_delay_sec", 5f).takeIf { it.isFinite() }?.coerceIn(1f, 15f) ?: 5f,
             inlineCalculator = p.getBoolean("inline_calculator", true),
             showMicButton = p.getBoolean("show_mic_button", true),
             micAction = p.getString("mic_action", "VOICE") ?: "VOICE",
@@ -881,6 +885,7 @@ object KeyboardPrefs {
             emojiSpacingDp = p.getFloat("emoji_spacing_dp", 2f).takeIf { it.isFinite() }?.coerceIn(0f, 10f) ?: 2f,
             emojiReturnToKeyboard = p.getBoolean("emoji_return_keyboard", false),
             symbolsReturnToKeyboard = p.getBoolean("symbols_return_keyboard", false),
+            symbolMenuReturnToKeyboard = p.getBoolean("symbol_menu_return_keyboard", false),
             appLanguage = p.getString("app_language", null).let { if (it == "ru" || it == "en") it else "SYSTEM" },
             designStyle = p.getString("design_style", "EXPRESSIVE") ?: "EXPRESSIVE",
             shapeAmount = p.getString("shape_amount", ShapeAmount.FULL) ?: ShapeAmount.FULL
@@ -908,14 +913,14 @@ object KeyboardPrefs {
             "key_height_dp", "header_height_dp", "landscape_scale", "corner_radius_dp", "corner_space_dp", "corner_backspace_dp", "corner_shift_dp", "corner_enter_dp", "key_spacing_dp", "row_spacing_dp", "bottom_offset_dp", "emoji_size_dp", "emoji_spacing_dp", "clipboard_scale",
             "wave_amplitude_percent", "vibration_ms", "vibration_amplitude", "long_press_ms", "enter_hold_ms", "key_opacity", "bg_transparency", "bg_dim",
             "photo_zoom", "photo_width", "photo_height", "photo_x", "photo_y", "space_cursor_speed", "space_vertical_speed",
-            "bg_blur_dp", "window_blur_dp", "key_label_scale", "side_padding_dp", "one_handed_w", "float_width", "float_key_height_dp", "float_x", "float_y", "keyboard_width", "flick_sensitivity", "enter_width", "number_row_scale", "press_animation", "sound_volume", "anim_speed", "press_anim_speed", "panel_anim_speed"
+            "bg_blur_dp", "window_blur_dp", "key_label_scale", "side_padding_dp", "one_handed_w", "float_width", "float_key_height_dp", "float_x", "float_y", "keyboard_width", "flick_sensitivity", "enter_width", "number_row_scale", "press_animation", "sound_volume", "anim_speed", "press_anim_speed", "panel_anim_speed", "idle_ai_delay_sec"
         ).forEach { put(it, 'f') }
         listOf(
             "wave_count", "seed_color", "color_background", "color_key", "color_key_text", "color_func",
             "color_func_text", "color_accent", "color_accent_text", "font_weight", "clipboard_size"
         ).forEach { put(it, 'i') }
         listOf(
-            "show_number_row", "show_key_borders", "key_preview", "key_background", "emoji_return_keyboard", "emoji_horizontal", "symbols_return_keyboard", "auto_capitalize", "auto_correct_enabled",
+            "show_number_row", "show_key_borders", "key_preview", "key_background", "emoji_return_keyboard", "emoji_horizontal", "symbols_return_keyboard", "symbol_menu_return_keyboard", "auto_capitalize", "auto_correct_enabled",
             "double_space_period", "haptics_enabled", "vibrate_on_release", "strong_special_keys", "sound_enabled",
             "show_hints", "show_header", "round_top_without_header", "number_pad", "floating_keyboard", "liquid_glass", "glass_merge", "myanmar_visual", "sinhala_visual", "show_suggestions", "emoji_suggestions", "idle_ai_suggestion", "inline_calculator", "enter_hold_send", "show_mic_button", "suggestions_full_width", "show_emoji_key", "show_globe_key", "panel_animations", "open_animation",
             "backspace_swipe", "fast_backspace_repeat", "swipe_down_hide", "clipboard_history", "clipboard_space_after_paste", "clipboard_pinned_top", "clipboard_hide_on_type", "clipboard_quick_paste", "classic_settings_ui", "show_keyboard_preview", "instant_input", "glide_typing", "glide_trail", "swipe_up_hint",
@@ -1226,42 +1231,71 @@ data class OtpOffer(val code: String, val source: String, val expiresAtMs: Long)
 object OtpDetector {
     private const val TTL_MS = 120_000L
     private val contextKeywords = Regex(
-        "(?i)\\b(otp|code|passcode|pin|verify|verification|confirm|security|login|sign[- ]?in|2fa|auth|one[- ]?time|secret|код|парол|подтвержд|вход|пин)\\b"
+        "(?i)(?:^|[^\\p{L}\\p{N}])(otp|codes?|passcodes?|pins?|verif\\p{L}*|confirm\\p{L}*|security|log ?in|sign[- ]?in|2fa|mfa|totp|auth\\p{L}*|one[- ]?time|secret|single[- ]?use|код\\p{L}*|парол\\p{L}*|подтвержд\\p{L}*|вход\\p{L}*|пин\\p{L}*)(?=[^\\p{L}\\p{N}]|$)"
     )
-    private val otpNumberRegex = Regex("(?<![+\\d.,])(\\d{3}[-\\s]?\\d{3}|\\d{4,8})(?![\\d.,])")
+    private val otpNumberRegex = Regex("(?<![+\\d/:]|\\d[.,])(\\d{3}[-\\s]?\\d{3}|\\d{4,8})(?![\\d/:]|[.,]\\d)")
+    private val bareOtpRegex = Regex("^(?:[A-Za-z]-)?(\\d{3}[-\\s]?\\d{3}|\\d{4,8})$")
+    @Volatile private var dismissedKey: String? = null
+    @Volatile private var dismissedAtMs: Long = 0L
 
     var current by androidx.compose.runtime.mutableStateOf<OtpOffer?>(null)
         private set
 
+    private fun updateOffer(offer: OtpOffer?) {
+        val mainLooper = runCatching { android.os.Looper.getMainLooper() }.getOrNull()
+        if (mainLooper == null || runCatching { android.os.Looper.myLooper() }.getOrNull() == mainLooper) {
+            current = offer
+        } else {
+            android.os.Handler(mainLooper).post { current = offer }
+        }
+    }
+
     fun active(): OtpOffer? {
         val o = current ?: return null
         if (System.currentTimeMillis() > o.expiresAtMs) {
-            current = null
+            updateOffer(null)
             return null
         }
         return o
     }
 
-    fun clear() {
-        current = null
+    fun clear(remember: Boolean = true) {
+        val cur = current
+        if (remember && cur != null) {
+            dismissedKey = cur.code
+            dismissedAtMs = System.currentTimeMillis()
+        }
+        updateOffer(null)
     }
 
-    fun extract(text: String): String? {
-        if (text.isBlank() || text.length > 1000) return null
-        if (!contextKeywords.containsMatchIn(text)) return null
-        val kwMatch = contextKeywords.find(text)
-        val matches = otpNumberRegex.findAll(text).toList()
+    fun extract(text: String, allowBareCode: Boolean = false): String? {
+        val trimmed = text.trim()
+        if (trimmed.isEmpty() || trimmed.length > 1000) return null
+        if (allowBareCode) {
+            bareOtpRegex.matchEntire(trimmed)?.let { m ->
+                val raw = m.groupValues[1].replace("-", "").replace(" ", "")
+                if (raw.length in 4..8 && raw.all(Char::isDigit)) return raw
+            }
+        }
+        val kwMatch = contextKeywords.find(trimmed) ?: return null
+        val matches = otpNumberRegex.findAll(trimmed).toList()
         if (matches.isEmpty()) return null
-        val best = if (kwMatch != null) {
-            matches.minByOrNull { kotlin.math.abs(it.range.first - kwMatch.range.first) }
-        } else matches.first()
+        val best = matches.minByOrNull { m ->
+            val dist = kotlin.math.abs(m.range.first - kwMatch.range.first)
+            // Slightly prefer matches that appear right after the keyword
+            if (m.range.first >= kwMatch.range.first) dist else dist + 12
+        }
         val raw = best?.groupValues?.getOrNull(1).orEmpty().replace("-", "").replace(" ", "")
         return raw.takeIf { it.length in 4..8 && it.all(Char::isDigit) }
     }
 
-    fun checkText(text: String, source: String): Boolean {
-        val code = extract(text) ?: return false
-        current = OtpOffer(code, source, System.currentTimeMillis() + TTL_MS)
+    fun checkText(text: String, source: String, allowBareCode: Boolean = false, dedupKey: String? = null): Boolean {
+        val code = extract(text, allowBareCode = allowBareCode) ?: return false
+        val now = System.currentTimeMillis()
+        val key = dedupKey ?: code
+        if ((dismissedKey == code || dismissedKey == key) && now - dismissedAtMs < TTL_MS) return false
+        dismissedKey = null
+        updateOffer(OtpOffer(code, source, now + TTL_MS))
         return true
     }
 }

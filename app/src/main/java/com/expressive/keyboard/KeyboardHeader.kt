@@ -265,8 +265,10 @@ internal fun HeaderBar(
         }
     }
     val cloudQuotaOk = settings.aiProvider != "CLOUD" || ExpressiveCloud.hasTextQuota()
+    val idleDelayMs = (settings.idleAiDelaySec.roundToInt().coerceIn(1, 15)) * 1000L
     LaunchedEffect(
         settings.idleAiSuggestion,
+        settings.idleAiDelaySec,
         state.lastTypingAt,
         panel,
         state.passwordField,
@@ -281,7 +283,7 @@ internal fun HeaderBar(
             return@LaunchedEffect
         }
         state.idleAiVisible = false
-        delay(5000L)
+        delay(idleDelayMs)
         if (settings.idleAiSuggestion && panel == ActivePanel.KEYBOARD &&
             !state.passwordField && !state.fieldEmpty && state.windowVisible
         ) {

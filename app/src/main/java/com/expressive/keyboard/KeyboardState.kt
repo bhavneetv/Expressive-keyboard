@@ -215,6 +215,7 @@ class KeyboardState {
     /** Пробел в режиме трекпада: остальные клавиши размыты и отключены, второй палец включает выделение. */
     var spaceTrackpadActive by mutableStateOf(false)
     var spaceTrackpadSelecting by mutableStateOf(false)
+    var spaceCursorMoving by mutableStateOf(false)
     /** Запрос поиска GIF: набирается в строке над клавиатурой, по Enter — результаты в панели GIF. */
     var gifQuery by mutableStateOf("")
     var pluginTab by mutableStateOf("")
@@ -311,6 +312,7 @@ interface KeyboardActions {
     /** Курсор на шаг влево/вправо (удержание пробела в режиме «свайп — язык, удержание — курсор»). */
     fun spaceCursor(direction: Int, select: Boolean = false) {}
     fun spaceCursorVertical(direction: Int, select: Boolean = false) {}
+    fun spaceCursorEnd() {}
     fun swipeSpaceVertical(direction: Int) {}
     /** Свайп по ⌫ закончился: delete — стереть выделенное, иначе оставить текст как был. */
     fun backspaceSelectDone(delete: Boolean) {}
@@ -345,6 +347,7 @@ internal class SafeActions(private val a: KeyboardActions, private val onError: 
     override fun swipeSpace(direction: Int) = guard { a.swipeSpace(direction) }
     override fun spaceCursor(direction: Int, select: Boolean) = guard { a.spaceCursor(direction, select) }
     override fun spaceCursorVertical(direction: Int, select: Boolean) = guard { a.spaceCursorVertical(direction, select) }
+    override fun spaceCursorEnd() = guard { a.spaceCursorEnd() }
     override fun swipeSpaceVertical(direction: Int) = guard { a.swipeSpaceVertical(direction) }
     override fun pickSuggestion(chip: SuggestionChipModel) = guard { a.pickSuggestion(chip) }
     override fun commitText(text: String) = guard { a.commitText(text) }

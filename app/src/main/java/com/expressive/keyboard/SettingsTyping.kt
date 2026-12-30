@@ -471,10 +471,21 @@ internal fun TypingPage(settings: KeyboardSettings, part: SettingsPage, onNaviga
         }
         ToggleItem(
             Icons.Rounded.AutoFixHigh, "Кнопка ИИ при паузе",
-            "Если не печатать 5 секунд, справа в подсказках плавно появится кнопка ИИ-исправления",
+            "Если не печатать заданное время, справа в подсказках плавно появится кнопка ИИ-исправления",
             settings.idleAiSuggestion
         ) {
             KeyboardPrefs.edit(context) { putBoolean("idle_ai_suggestion", it) }
+        }
+        AnimatedVisibility(settings.idleAiSuggestion) {
+            SliderItem(
+                icon = Icons.Rounded.Timer,
+                title = "Задержка кнопки ИИ при паузе",
+                value = settings.idleAiDelaySec,
+                range = 1f..15f,
+                steps = 13,
+                format = { "${it.roundToInt()} " + tr("сек") },
+                onCommit = { v -> KeyboardPrefs.edit(context) { putFloat("idle_ai_delay_sec", v.roundToInt().toFloat()) } }
+            )
         }
         val notifGranted = remember(settings.oneTapOtp) { MediaBridge.hasAccess(context) }
         ToggleItem(

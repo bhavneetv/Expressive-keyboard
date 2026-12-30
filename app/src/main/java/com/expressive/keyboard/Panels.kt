@@ -1309,7 +1309,38 @@ internal fun PluginsPanel(state: KeyboardState, actions: KeyboardActions, palett
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
+            val ctx = LocalContext.current
+            val settings = KeyboardPrefs.observe().value
             PillButton("ABC", palette.func, palette.onFunc, font) { actions.togglePanel(ActivePanel.KEYBOARD) }
+            val autoRet = settings.symbolMenuReturnToKeyboard
+            Surface(
+                onClick = {
+                    actions.keyTick()
+                    KeyboardPrefs.edit(ctx) { putBoolean("symbol_menu_return_keyboard", !autoRet) }
+                },
+                shape = CircleShape,
+                color = if (autoRet) palette.accent else palette.func
+            ) {
+                Row(
+                    Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Icon(
+                        Icons.AutoMirrored.Rounded.KeyboardReturn,
+                        tr("Возврат к буквам после символа"),
+                        tint = if (autoRet) palette.onAccent else palette.onFunc,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Text(
+                        tr("Авто"),
+                        color = if (autoRet) palette.onAccent else palette.onFunc,
+                        fontFamily = font,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 12.sp
+                    )
+                }
+            }
             Text(
                 tr(state.pluginStatus), Modifier.weight(1f), color = palette.muted, fontFamily = font, fontSize = 12.sp,
                 maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center

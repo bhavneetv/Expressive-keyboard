@@ -773,6 +773,7 @@ internal fun KeyView(
                                                 swiped = true
                                                 Rollover.done(holder)
                                                 activateTrackpad()
+                                                cTrackpad?.state?.spaceCursorMoving = true
                                                 lastX = ch.position.x
                                                 lastY = ch.position.y
                                                 val sel = trackpad?.state?.spaceTrackpadSelecting == true
@@ -798,7 +799,10 @@ internal fun KeyView(
                                             vertical = true
                                             swiped = true
                                             Rollover.done(holder)
-                                            if (verticalMode == "CURSOR") activateTrackpad()
+                                            if (verticalMode == "CURSOR") {
+                                                activateTrackpad()
+                                                cTrackpad?.state?.spaceCursorMoving = true
+                                            }
                                         }
                                         if (vertical) {
                                             ch.consume()
@@ -828,6 +832,7 @@ internal fun KeyView(
                                                     cursorMode = true
                                                     swiped = true
                                                     Rollover.done(holder)
+                                                    cTrackpad?.state?.spaceCursorMoving = true
                                                     act.keyTick()
                                                     lastX = ch.position.x
                                                 } else if (!swiped && abs(dx) > slop) langIntent = true
@@ -854,6 +859,7 @@ internal fun KeyView(
                                                     swiped = true
                                                     Rollover.done(holder)
                                                     activateTrackpad()
+                                                    cTrackpad?.state?.spaceCursorMoving = true
                                                     lastX = ch.position.x
                                                     val sel = trackpad?.state?.spaceTrackpadSelecting == true
                                                     act.spaceCursor(if (dx > 0) 1 else -1, sel)
@@ -871,11 +877,18 @@ internal fun KeyView(
                                         }
                                     }
                                 } finally {
+                                    val movedCursor = cTrackpad?.state?.spaceCursorMoving == true
+                                    cTrackpad?.state?.let { if (it.spaceCursorMoving) it.spaceCursorMoving = false }
                                     if (trackpadActive) {
                                         trackpad?.let { tp ->
                                             if (tp.primaryPointerId == id) tp.primaryPointerId = null
-                                            if (!tp.secondPointerDown) tp.set(false, false)
+                                            if (!tp.secondPointerDown) {
+                                                tp.set(false, false)
+                                                act.spaceCursorEnd()
+                                            }
                                         }
+                                    } else if (movedCursor) {
+                                        act.spaceCursorEnd()
                                     }
                                 }
                             }

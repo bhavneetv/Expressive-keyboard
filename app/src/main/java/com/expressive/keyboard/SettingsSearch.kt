@@ -136,6 +136,7 @@ object SettingsSearch {
         add(SettingsPage.KEYS, "Клавиша справа от пробела", "точка символ у пробела space right")
         add(SettingsPage.KEYS, "Запятая и точка на странице ?123", "пунктуация punctuation")
         add(SettingsPage.KEYS, "Возврат к буквам со страницы ?123", "символы цифры пробел отправить enter оставаться на странице keep symbols open return")
+        add(SettingsPage.KEYS, "Возврат к буквам после символа из меню", "символ меню плагины программирование возврат к буквам switch normal keyboard after symbol")
         add(SettingsPage.KEYS, "Раздельная клавиатура на широких экранах", "альбомная складной планшет split foldable landscape")
         add(SettingsPage.KEYS, "Удержание кнопки панели функций", "закрепить панель редактирование tools long press")
 
@@ -166,7 +167,8 @@ object SettingsSearch {
         add(SettingsPage.TYPING, "Ввод и Т9", "печать автоисправление подсказки ии typing autocorrect", target = "")
         add(SettingsPage.TYPING, "Автоисправление", "т9 t9 опечатки исправлять слова autocorrect")
         add(SettingsPage.TYPING, "Подсказки эмодзи", "эмодзи смайлы подсказки emoji suggestions apple")
-        add(SettingsPage.TYPING, "Кнопка ИИ при паузе", "ии пауза 5 секунд подсказки исправить ai fix idle suggestion")
+        add(SettingsPage.TYPING, "Кнопка ИИ при паузе", "ии пауза подсказки исправить ai fix idle suggestion")
+        add(SettingsPage.TYPING, "Задержка кнопки ИИ при паузе", "ии пауза секунды задержка таймер ai fix pause delay seconds")
         add(SettingsPage.TYPING, "Вставка OTP-кодов в 1 касание", "otp код подтверждения смс whatsapp почта one tap otp")
         add(SettingsPage.TYPING, "Авто-инкогнито в приватных вкладках", "инкогнито приватный браузер chrome chatgpt incognito")
         add(SettingsPage.TYPING, "Приложения с авто-инкогнито", "chatgpt приватный браузер chrome brave incognito apps")

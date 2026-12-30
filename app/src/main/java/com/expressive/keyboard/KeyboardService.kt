@@ -287,7 +287,14 @@ class ComposeKeyboardService : InputMethodService(),
     @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
     private val contextReader = Dispatchers.IO.limitedParallelism(1)
     private var limitedCpu = false
+    /** Задержка перерисовки — пока не используется, поле оставлено для будущей настройки. */
     private var previewAfter = 0L
+    /** Якорь и текущий конец выделения при перетаскивании курсора с пробела (для WhatsApp и др.). */
+    private var spaceSelAnchor = -1
+    private var spaceSelFocus = -1
+    private var spaceSelMinOffset = 0
+    private var spaceSelMaxOffset = -1
+    private var cursorIdlePredJob: Job? = null
     private var typedCorrection: TypedCorrection? = null
     /** Монотонный счётчик правок пользователя: защищает от поздней вставки свайпа поверх новых нажатий. */
     private var editRevision = 0
@@ -862,6 +869,11 @@ class ComposeKeyboardService : InputMethodService(),
         sessionAutoIncognito = false
         kb.spaceTrackpadActive = false
         kb.spaceTrackpadSelecting = false
+        kb.spaceCursorMoving = false
+        spaceSelAnchor = -1
+        spaceSelFocus = -1
+        spaceSelMaxOffset = -1
+        cursorIdlePredJob?.cancel()
         TypingSummaryStore.flush(this)
             return true
         }
@@ -900,6 +912,11 @@ class ComposeKeyboardService : InputMethodService(),
         sessionAutoIncognito = false
         kb.spaceTrackpadActive = false
         kb.spaceTrackpadSelecting = false
+        kb.spaceCursorMoving = false
+        spaceSelAnchor = -1
+        spaceSelFocus = -1
+        spaceSelMaxOffset = -1
+        cursorIdlePredJob?.cancel()
         TypingSummaryStore.flush(this)
         composing = ""
         composingStart = -1
@@ -941,6 +958,9 @@ class ComposeKeyboardService : InputMethodService(),
         moveLifecycle(Lifecycle.State.RESUMED)
         if (!isTransientRefocus) {
             voice.refreshPermission()
+            if (settings.oneTapOtp && OtpDetector.active() == null) {
+                MediaListenerService.scanRecent(this)
+            }
             syncClipboard()
             // На Android 10+ фокус окна IME может прийти чуть позже onWindowShown — повторно проверяем буфер
             inputView?.postDelayed({ syncClipboard() }, 200L)
@@ -1311,6 +1331,11 @@ class ComposeKeyboardService : InputMethodService(),
         kb.lastTypingAt = SystemClock.uptimeMillis()
         kb.spaceTrackpadActive = false
         kb.spaceTrackpadSelecting = false
+        kb.spaceCursorMoving = false
+        spaceSelAnchor = -1
+        spaceSelFocus = -1
+        spaceSelMaxOffset = -1
+        cursorIdlePredJob?.cancel()
         kb.shift = if (autoCapAllowed() && startsSentence(info)) ShiftState.SINGLE else ShiftState.OFF
         autoShift = kb.shift == ShiftState.SINGLE
         noCorrectWord = false
@@ -1426,7 +1451,7 @@ class ComposeKeyboardService : InputMethodService(),
             } else {
                 expSelStart = newSelStart
                 expSelEnd = newSelEnd
-                if (newSelStart == newSelEnd && newSelStart >= 0) {
+                if (newSelStart == newSelEnd && newSelStart >= 0 && !kb.spaceTrackpadActive && !kb.spaceCursorMoving) {
                     inspectCursor(newSelStart)
                     schedulePredictions()
                 }
@@ -1458,6 +1483,11 @@ class ComposeKeyboardService : InputMethodService(),
         contextAtCursor = null
         deletedText = null
         tokenHasSymbol = true
+        if (spaceSelAnchor >= 0 && (newSelStart != kotlin.math.min(spaceSelAnchor, spaceSelFocus) || newSelEnd != kotlin.math.max(spaceSelAnchor, spaceSelFocus))) {
+            spaceSelAnchor = -1
+            spaceSelFocus = -1
+            spaceSelMaxOffset = -1
+        }
         expSelStart = newSelStart
         expSelEnd = newSelEnd
         if (composing.isNotEmpty()) {
@@ -1472,8 +1502,10 @@ class ComposeKeyboardService : InputMethodService(),
         lastActionWasSpace = false
         glideWord = false
         tapWord = null
-        if (newSelStart == newSelEnd && newSelStart >= 0) inspectCursor(newSelStart)
-        schedulePredictions()
+        if (!kb.spaceTrackpadActive && !kb.spaceCursorMoving) {
+            if (newSelStart == newSelEnd && newSelStart >= 0) inspectCursor(newSelStart)
+            schedulePredictions()
+        }
     }
 
     /** Курсор переставили: Shift по месту в предложении и слово под курсором для исправления (в фоне, без блокировки UI). */
@@ -1629,6 +1661,7 @@ class ComposeKeyboardService : InputMethodService(),
 
     private fun invalidatePredictions() {
         predictionJob?.cancel()
+        cursorIdlePredJob?.cancel()
         calcJob?.cancel()
         fieldEmptyJob?.cancel()
         inspectCursorJob?.cancel()
@@ -3047,14 +3080,14 @@ class ComposeKeyboardService : InputMethodService(),
                     if (chosen != null) setLanguage(chosen) else toggleLanguage()
                 }
             }
-            KeyType.STICKERS -> togglePanel(ActivePanel.EMOJI)
+            KeyType.STICKERS -> switchPanel(ActivePanel.EMOJI, sound = false)
             KeyType.SPACE -> panelInput?.let { panelSpace(it) } ?: typeSpace()
             KeyType.ENTER -> when {
                 kb.panel == ActivePanel.EMOJI_SEARCH -> kb.panel = ActivePanel.EMOJI
                 kb.panel == ActivePanel.GIF_SEARCH -> kb.panel = ActivePanel.GIF
-                kb.panel == ActivePanel.TRANSLATE && !kb.translatorLoading && kb.translatorResult.isNotBlank() -> insertTranslation()
-                kb.panel == ActivePanel.AI_PROMPT -> aiTool("send")
-                kb.panel == ActivePanel.AI_GENERATE && kb.aiGenerateEditing -> aiTool("generate")
+                kb.panel == ActivePanel.TRANSLATE && !kb.translatorLoading && kb.translatorResult.isNotBlank() -> insertTranslation(sound = false)
+                kb.panel == ActivePanel.AI_PROMPT -> triggerAiTool("send", sound = false)
+                kb.panel == ActivePanel.AI_GENERATE && kb.aiGenerateEditing -> triggerAiTool("generate", sound = false)
                 kb.panel == ActivePanel.SCRIPT_INPUT -> scriptPromptDone(true)
                 else -> performEnter()
             }
@@ -3167,13 +3200,13 @@ class ComposeKeyboardService : InputMethodService(),
         lastActionWasSpace = false
         lastCommittedWord = ""
         expectUnknown()
+        spaceSelAnchor = -1
+        spaceSelFocus = -1
+        spaceSelMaxOffset = -1
         val keyCode = if (direction > 0) KeyEvent.KEYCODE_DPAD_DOWN else KeyEvent.KEYCODE_DPAD_UP
         val count = abs(direction).coerceAtMost(12)
         if (select) {
-            val meta = KeyEvent.META_SHIFT_ON or KeyEvent.META_SHIFT_LEFT_ON
-            ic.beginBatchEdit()
-            repeat(count) { sendChord(ic, keyCode, meta) }
-            ic.endBatchEdit()
+            sendShiftDpad(ic, keyCode, count)
         } else {
             repeat(count) { sendDownUpKeyEvents(keyCode) }
         }
@@ -3182,7 +3215,31 @@ class ComposeKeyboardService : InputMethodService(),
             lastCursorTickAt = now
             HapticsEngine.tick(this, inputView, settings)
         }
+        scheduleCursorSettledPredictions()
+    }
+
+    override fun spaceCursorEnd() {
+        spaceSelAnchor = -1
+        spaceSelFocus = -1
+        spaceSelMaxOffset = -1
+        cursorIdlePredJob?.cancel()
+        if (panelInput == null && expSelStart >= 0 && expSelStart == expSelEnd) {
+            inspectCursor(expSelStart)
+        }
         schedulePredictions()
+    }
+
+    private fun scheduleCursorSettledPredictions() {
+        cursorIdlePredJob?.cancel()
+        cursorIdlePredJob = serviceScope.launch {
+            delay(140L)
+            if (!kb.spaceTrackpadActive && !kb.spaceCursorMoving) {
+                if (panelInput == null && expSelStart >= 0 && expSelStart == expSelEnd) {
+                    inspectCursor(expSelStart)
+                }
+                schedulePredictions()
+            }
+        }
     }
 
     override fun swipeSpaceVertical(direction: Int) {
@@ -3198,6 +3255,43 @@ class ComposeKeyboardService : InputMethodService(),
         composingStart = -1
     }
 
+    private fun sendShiftDpad(ic: InputConnection, keyCode: Int, count: Int) {
+        val tDown = SystemClock.uptimeMillis()
+        ic.sendKeyEvent(KeyEvent(tDown, tDown, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_SHIFT_LEFT, 0, KeyEvent.META_SHIFT_ON or KeyEvent.META_SHIFT_LEFT_ON))
+        val meta = KeyEvent.META_SHIFT_ON or KeyEvent.META_SHIFT_LEFT_ON
+        repeat(count) { sendChord(ic, keyCode, meta) }
+        val tUp = SystemClock.uptimeMillis()
+        ic.sendKeyEvent(KeyEvent(tDown, tUp, KeyEvent.ACTION_UP, KeyEvent.KEYCODE_SHIFT_LEFT, 0, 0))
+    }
+
+    private fun moveSelectionHorizontal(ic: InputConnection, steps: Int): Boolean {
+        if (spaceSelAnchor < 0 || spaceSelFocus < 0 || spaceSelMaxOffset < 0) {
+            val et = runCatching { ic.getExtractedText(android.view.inputmethod.ExtractedTextRequest(), 0) }.getOrNull()
+                ?: return false
+            val text = et.text ?: return false
+            if (et.selectionStart < 0 || et.selectionEnd < 0) return false
+            val baseOffset = et.startOffset.coerceAtLeast(0)
+            spaceSelMinOffset = baseOffset
+            spaceSelMaxOffset = baseOffset + text.length
+            spaceSelAnchor = (baseOffset + et.selectionStart).coerceIn(spaceSelMinOffset, spaceSelMaxOffset)
+            spaceSelFocus = (baseOffset + et.selectionEnd).coerceIn(spaceSelMinOffset, spaceSelMaxOffset)
+        }
+        val nextFocus = (spaceSelFocus + steps).coerceIn(spaceSelMinOffset, spaceSelMaxOffset)
+        val selA = min(spaceSelAnchor, nextFocus)
+        val selB = max(spaceSelAnchor, nextFocus)
+        val ok = runCatching { ic.setSelection(selA, selB) }.getOrDefault(false)
+        if (ok) {
+            spaceSelFocus = nextFocus
+            expSelStart = selA
+            expSelEnd = selB
+            return true
+        }
+        spaceSelAnchor = -1
+        spaceSelFocus = -1
+        spaceSelMaxOffset = -1
+        return false
+    }
+
     private fun moveCursor(steps: Int, select: Boolean = false) {
         if (steps == 0) return
         val ic = currentInputConnection ?: return
@@ -3208,30 +3302,24 @@ class ComposeKeyboardService : InputMethodService(),
         lastCommittedWord = ""
         expectUnknown()
         if (select) {
-            val keyCode = if (steps > 0) KeyEvent.KEYCODE_DPAD_RIGHT else KeyEvent.KEYCODE_DPAD_LEFT
-            val meta = KeyEvent.META_SHIFT_ON or KeyEvent.META_SHIFT_LEFT_ON
-            ic.beginBatchEdit()
-            repeat(abs(steps).coerceAtMost(24)) { sendChord(ic, keyCode, meta) }
-            ic.endBatchEdit()
-        } else {
-            val movedDirect = runCatching {
-                val et = ic.getExtractedText(android.view.inputmethod.ExtractedTextRequest(), 0)
-                if (et != null && et.text != null && et.selectionEnd >= 0) {
-                    val target = (et.selectionEnd + steps).coerceIn(0, et.text.length)
-                    ic.setSelection(target, target)
-                } else false
-            }.getOrDefault(false)
-            if (!movedDirect) {
+            if (!moveSelectionHorizontal(ic, steps)) {
                 val keyCode = if (steps > 0) KeyEvent.KEYCODE_DPAD_RIGHT else KeyEvent.KEYCODE_DPAD_LEFT
-                repeat(abs(steps).coerceAtMost(24)) { sendDownUpKeyEvents(keyCode) }
+                sendShiftDpad(ic, keyCode, abs(steps).coerceAtMost(24))
             }
+        } else {
+            spaceSelAnchor = -1
+            spaceSelFocus = -1
+            spaceSelMaxOffset = -1
+            // DPAD key events show, blink, and auto-scroll the cursor reliably in WhatsApp and handle emojis natively without Binder IPC per step.
+            val keyCode = if (steps > 0) KeyEvent.KEYCODE_DPAD_RIGHT else KeyEvent.KEYCODE_DPAD_LEFT
+            repeat(abs(steps).coerceAtMost(24)) { sendDownUpKeyEvents(keyCode) }
         }
         val now = SystemClock.uptimeMillis()
         if (now - lastCursorTickAt >= 32L) {
             lastCursorTickAt = now
             HapticsEngine.tick(this, inputView, settings)
         }
-        schedulePredictions()
+        scheduleCursorSettledPredictions()
     }
 
     private fun deleteWord() {
@@ -3527,8 +3615,10 @@ class ComposeKeyboardService : InputMethodService(),
         kb.toolsDismissed = false
     }
 
-    override fun headerMenu() {
-        HapticsEngine.keyPress(this, inputView, settings, false)
+    override fun headerMenu() = triggerHeaderMenu(sound = true)
+
+    private fun triggerHeaderMenu(sound: Boolean) {
+        if (sound) HapticsEngine.keyPress(this, inputView, settings, false)
         if (whisperRecorder.isRecording || voice.isInlineActive) {
             stopAllVoice()
             return
@@ -3555,8 +3645,10 @@ class ComposeKeyboardService : InputMethodService(),
         } else kb.toolbarOpen = true
     }
 
-    override fun togglePanel(panel: ActivePanel) {
-        HapticsEngine.keyPress(this, inputView, settings, false)
+    override fun togglePanel(panel: ActivePanel) = switchPanel(panel, sound = true)
+
+    private fun switchPanel(panel: ActivePanel, sound: Boolean = true) {
+        if (sound) HapticsEngine.keyPress(this, inputView, settings, false)
         if (panel == ActivePanel.VOICE) {
             // Весь голосовой ввод (и Whisper, и системный без ИИ) живёт прямо в верхней строке —
             // старая полноэкранная панель голоса больше не перекрывает клавиатуру.
@@ -3658,7 +3750,7 @@ class ComposeKeyboardService : InputMethodService(),
         // подсказки переводчика или обычного поля — по тому, куда теперь печатаем
         if (next == ActivePanel.TRANSLATE || old == ActivePanel.TRANSLATE) schedulePredictions()
         if (next == ActivePanel.AI_WRITE && old != ActivePanel.AI_PROMPT && old != ActivePanel.AI_GENERATE && kb.aiSourcePreview.isNotBlank()) {
-            aiRun(AiTask.PROOFREAD, "")
+            aiRun(AiTask.PROOFREAD, "", sound = false)
         }
     }
 
@@ -4214,12 +4306,12 @@ class ComposeKeyboardService : InputMethodService(),
     override fun spaceHold() {
         if (kb.panel == ActivePanel.TRANSLATE) return
         when (settings.spaceLongAction) {
-            "AI_FIX" -> aiFix()
+            "AI_FIX" -> performAiFix(sound = false)
             "LANGUAGE" -> toggleLanguage()
-            "VOICE" -> togglePanel(ActivePanel.VOICE)
-            "EMOJI" -> togglePanel(ActivePanel.EMOJI)
-            "CLIPBOARD" -> togglePanel(ActivePanel.CLIPBOARD)
-            "TOOLBAR" -> headerMenu()
+            "VOICE" -> switchPanel(ActivePanel.VOICE, sound = false)
+            "EMOJI" -> switchPanel(ActivePanel.EMOJI, sound = false)
+            "CLIPBOARD" -> switchPanel(ActivePanel.CLIPBOARD, sound = false)
+            "TOOLBAR" -> triggerHeaderMenu(sound = false)
             "SETTINGS" -> openSettings()
             "OFF" -> Unit
             else -> switchKeyboard()
@@ -4240,10 +4332,12 @@ class ComposeKeyboardService : InputMethodService(),
         kb.aiCanUndo = false
     }
 
-    override fun aiTool(id: String) {
+    override fun aiTool(id: String) = triggerAiTool(id, sound = true)
+
+    private fun triggerAiTool(id: String, sound: Boolean = true) {
         when {
             id == "close" -> {
-                togglePanel(ActivePanel.KEYBOARD)
+                switchPanel(ActivePanel.KEYBOARD, sound = sound)
                 return
             }
             id == "prev_variant" -> {
@@ -4262,7 +4356,7 @@ class ComposeKeyboardService : InputMethodService(),
                 return
             }
             id == "more" -> {
-                aiRun(aiPendingTask, aiPendingInstruction, appendVariant = true)
+                aiRun(aiPendingTask, aiPendingInstruction, appendVariant = true, sound = sound)
                 return
             }
             id == "apply" -> {
@@ -4270,7 +4364,7 @@ class ComposeKeyboardService : InputMethodService(),
                 if (chosen.isEmpty()) return
                 val ic = currentInputConnection ?: return
                 val t = aiPendingTarget
-                HapticsEngine.keyPress(this, inputView, settings, false)
+                if (sound) HapticsEngine.keyPress(this, inputView, settings, false)
                 when {
                     aiPendingTask == AiTask.CONTINUE || t == null -> {
                         finishComposing(ic)
@@ -4298,7 +4392,7 @@ class ComposeKeyboardService : InputMethodService(),
                         kb.aiCanUndo = aiBackup != null
                     }
                 }
-                togglePanel(ActivePanel.KEYBOARD)
+                switchPanel(ActivePanel.KEYBOARD, sound = false)
                 return
             }
             id == "reply_close" -> {
@@ -4311,7 +4405,7 @@ class ComposeKeyboardService : InputMethodService(),
                 kb.aiReplyChoices = emptyList()
                 if (reply.isEmpty()) return
                 val ic = currentInputConnection ?: return
-                HapticsEngine.keyPress(this, inputView, settings, false)
+                if (sound) HapticsEngine.keyPress(this, inputView, settings, false)
                 finishComposing(ic)
                 ic.commitText(reply, 1)
                 expectUnknown()
@@ -4321,11 +4415,11 @@ class ComposeKeyboardService : InputMethodService(),
                 return
             }
             id == "prompt" -> {
-                togglePanel(ActivePanel.AI_PROMPT)
+                switchPanel(ActivePanel.AI_PROMPT, sound = sound)
                 return
             }
             id == "edit_screen" -> {
-                togglePanel(ActivePanel.AI_GENERATE)
+                switchPanel(ActivePanel.AI_GENERATE, sound = sound)
                 return
             }
             id == "generate_edit" -> {
@@ -4346,7 +4440,7 @@ class ComposeKeyboardService : InputMethodService(),
                 }
                 kb.aiGenerateEditing = false
                 if (prompt.isBlank()) {
-                    aiRun(task, "")
+                    aiRun(task, "", sound = sound)
                 } else {
                     val styleGuide = AiFix.generateStyleGuide(task)
                     val hasExistingText = kb.aiSourcePreview.isNotBlank()
@@ -4356,18 +4450,18 @@ class ComposeKeyboardService : InputMethodService(),
                     } else {
                         listOf(prompt, styleGuide).filter { it.isNotBlank() }.joinToString(" ")
                     }
-                    aiRun(AiTask.CUSTOM, inst)
+                    aiRun(AiTask.CUSTOM, inst, sound = sound)
                 }
                 return
             }
             id == "use_original" -> {
-                togglePanel(ActivePanel.KEYBOARD)
+                switchPanel(ActivePanel.KEYBOARD, sound = sound)
                 return
             }
             id == "undo" -> {
                 val (inserted, original) = aiBackup ?: return
                 val ic = currentInputConnection ?: return
-                HapticsEngine.keyPress(this, inputView, settings, false)
+                if (sound) HapticsEngine.keyPress(this, inputView, settings, false)
                 val b = runCatching { ic.getTextBeforeCursor(inserted.length, 0)?.toString() }.getOrNull()
                 if (b != inserted) {
                     Toast.makeText(this, tr("Текст изменился — нажмите ещё раз"), Toast.LENGTH_SHORT).show()
@@ -4388,18 +4482,18 @@ class ComposeKeyboardService : InputMethodService(),
                 val instruction = kb.aiPrompt.trim()
                 if (instruction.isEmpty()) return
                 kb.panel = ActivePanel.AI_WRITE
-                aiRun(AiTask.CUSTOM, instruction)
+                aiRun(AiTask.CUSTOM, instruction, sound = sound)
             }
-            else -> aiRun(AiTask.from(id), "")
+            else -> aiRun(AiTask.from(id), "", sound = sound)
         }
     }
 
-    private fun aiRun(task: AiTask, instruction: String, appendVariant: Boolean = false) {
+    private fun aiRun(task: AiTask, instruction: String, appendVariant: Boolean = false, sound: Boolean = true) {
         if (kb.aiBusy) return
         val ic = currentInputConnection ?: return
         if (flags.isPassword) return
         val editorWrite = PendingEditorWrite(inputGeneration, ic)
-        HapticsEngine.keyPress(this, inputView, settings, false)
+        if (sound) HapticsEngine.keyPress(this, inputView, settings, false)
         kb.aiReplyChoices = emptyList()
         kb.aiError = ""
         kb.aiActiveTool = task.id
@@ -4536,12 +4630,14 @@ class ComposeKeyboardService : InputMethodService(),
         }
     }
 
-    override fun aiFix() {
+    override fun aiFix() = performAiFix(sound = true)
+
+    private fun performAiFix(sound: Boolean) {
         if (kb.aiBusy) return
         val ic = currentInputConnection ?: return
         if (flags.isPassword) return
         val editorWrite = PendingEditorWrite(inputGeneration, ic)
-        HapticsEngine.keyPress(this, inputView, settings, false)
+        if (sound) HapticsEngine.keyPress(this, inputView, settings, false)
         val t = runCatching { takeTarget(ic, "selection_or_text") }.getOrNull()
         if (t == null || t.text.isBlank()) {
             Toast.makeText(this, tr("Нет текста для исправления"), Toast.LENGTH_SHORT).show()
@@ -4616,7 +4712,16 @@ class ComposeKeyboardService : InputMethodService(),
             if (arrow != null && kb.selectMode) {
                 // стрелка с Shift — выделение растёт или сжимается
                 finishComposing(ic)
-                sendChord(ic, arrow, KeyEvent.META_SHIFT_ON or KeyEvent.META_SHIFT_LEFT_ON)
+                val handled = when (arrow) {
+                    KeyEvent.KEYCODE_DPAD_LEFT -> moveSelectionHorizontal(ic, -1)
+                    KeyEvent.KEYCODE_DPAD_RIGHT -> moveSelectionHorizontal(ic, 1)
+                    else -> {
+                        spaceSelAnchor = -1
+                        spaceSelFocus = -1
+                        false
+                    }
+                }
+                if (!handled) sendShiftDpad(ic, arrow, 1)
                 expectUnknown()
                 undo = null
                 autoSpace = false
@@ -4633,10 +4738,10 @@ class ComposeKeyboardService : InputMethodService(),
     override fun globeHold() {
         when (settings.globeLongPress) {
             "SYSTEM" -> (getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager)?.showInputMethodPicker()
-            "AI_FIX" -> aiFix()
-            "EMOJI" -> togglePanel(ActivePanel.EMOJI)
-            "CLIPBOARD" -> togglePanel(ActivePanel.CLIPBOARD)
-            "VOICE" -> togglePanel(ActivePanel.VOICE)
+            "AI_FIX" -> performAiFix(sound = false)
+            "EMOJI" -> switchPanel(ActivePanel.EMOJI, sound = false)
+            "CLIPBOARD" -> switchPanel(ActivePanel.CLIPBOARD, sound = false)
+            "VOICE" -> switchPanel(ActivePanel.VOICE, sound = false)
             "SETTINGS" -> openSettings()
             "ONE_HANDED" -> KeyboardPrefs.edit(this) { putString("one_handed", if (settings.oneHanded == "OFF") "RIGHT" else "OFF") }
         }
@@ -4719,10 +4824,12 @@ class ComposeKeyboardService : InputMethodService(),
         ScriptHost.runButton(pluginId, id)
     }
 
-    override fun insertTranslation() {
+    override fun insertTranslation() = insertTranslation(sound = true)
+
+    private fun insertTranslation(sound: Boolean) {
         val result = kb.translatorResult
         if (kb.translatorLoading || result.isBlank()) return
-        HapticsEngine.keyPress(this, inputView, hapticsSettings(), false)
+        if (sound) HapticsEngine.keyPress(this, inputView, hapticsSettings(), false)
         kb.translatorInput = ""
         kb.translatorCursor = 0
         kb.translatorResult = ""
@@ -4748,14 +4855,17 @@ class ComposeKeyboardService : InputMethodService(),
         // пароль из менеджера паролей: в историю и к модам не попадает, но один раз предлагается вставить
         // (скрытым, как в Gboard) — в том числе в поле пароля
         if (allowSecretOffer && offerSecretClip()) return
-        // поле пароля: скопированное не попадает ни в историю, ни к модам
-        if (flags.isPassword) return
-        if (!s.clipboardHistory) {
+        if (!s.clipboardHistory && !s.oneTapOtp) {
             if (kb.clipboard.isNotEmpty()) {
                 kb.clipboard.clear()
                 ClipStore.clear(this)
             }
             return
+        }
+        // поле пароля: скопированное не попадает ни в историю, ни к модам
+        if (!s.clipboardHistory && kb.clipboard.isNotEmpty()) {
+            kb.clipboard.clear()
+            ClipStore.clear(this)
         }
         runCatching {
             val clip = clipboardManager?.primaryClip ?: return
@@ -4765,9 +4875,19 @@ class ComposeKeyboardService : InputMethodService(),
             // (менеджеры паролей ставят этот флаг и на старых Android — проверяем всегда)
             if (desc?.extras?.getBoolean("android.content.extra.IS_SENSITIVE") == true) return
             val stamp = if (Build.VERSION.SDK_INT >= 26) desc?.timestamp ?: 0L else 0L
+            val item = clip.getItemAt(0)
+            val clipText = item.coerceToText(this)?.toString()?.trim()
+            if (s.oneTapOtp && !clipText.isNullOrEmpty() && (stamp == 0L || System.currentTimeMillis() - stamp in 0L..120_000L)) {
+                val clipKey = if (stamp > 0L) "clip:$stamp" else "clip:${clipText.hashCode()}"
+                if (OtpDetector.checkText(clipText, "Clipboard", allowBareCode = true, dedupKey = clipKey)) {
+                    lastClipStamp = stamp
+                    if (stamp != 0L) dataPrefs().edit().putLong("last_clip_stamp", stamp).apply()
+                    return
+                }
+            }
+            if (flags.isPassword || !s.clipboardHistory) return
             // эту запись уже обработали (stamp 0 — старые Android: сравниваем по содержимому ниже)
             if (stamp != 0L && stamp == lastClipStamp) return
-            val item = clip.getItemAt(0)
             val uri = item.uri
             val imageMime = desc?.let { d -> (0 until d.mimeTypeCount).map { d.getMimeType(it) }.firstOrNull { it.startsWith("image/") } }
             if (uri != null && imageMime != null) {
@@ -4779,7 +4899,7 @@ class ComposeKeyboardService : InputMethodService(),
                 }
                 return
             }
-            val text = item.coerceToText(this)?.toString()?.trim()
+            val text = clipText
             // пока клавиатура скрыта, система может отдать пустую запись — перечитаем, когда она появится
             if (text.isNullOrEmpty()) return
             if (stamp == 0L && (kb.clipboard.firstOrNull() == text || dismissedUntimedClipText == text)) return
@@ -4789,9 +4909,6 @@ class ComposeKeyboardService : InputMethodService(),
             dataPrefs().edit()
                 .putLong("last_clip_stamp", stamp)
                 .apply()
-            if (s.oneTapOtp && OtpDetector.checkText(text, "Clipboard")) {
-                return
-            }
             addClip(text, stamp)
             val entry = text
             if (!ScriptHost.privateMode) ScriptHost.emit("clipboard", entry)
@@ -4820,6 +4937,10 @@ class ComposeKeyboardService : InputMethodService(),
     override fun commitSymbol(text: String) {
         HapticsEngine.keyPress(this, inputView, settings, false)
         commitText(text)
+        if (settings.symbolMenuReturnToKeyboard && kb.panel == ActivePanel.PLUGINS) {
+            kb.panel = ActivePanel.KEYBOARD
+            kb.toolbarOpen = false
+        }
     }
 
     override fun commitOtp(code: String) {

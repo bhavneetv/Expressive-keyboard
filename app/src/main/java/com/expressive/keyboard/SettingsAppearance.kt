@@ -758,6 +758,11 @@ internal fun KeysPage(settings: KeyboardSettings, onNavigate: (SettingsPage) -> 
             "После пробела или отправки, если на странице символов уже введён знак, возвращаться к буквам",
             settings.symbolsReturnToKeyboard
         ) { KeyboardPrefs.edit(context) { putBoolean("symbols_return_keyboard", it) } }
+        ToggleItem(
+            Icons.AutoMirrored.Rounded.KeyboardReturn, "Возврат к буквам после символа из меню",
+            "После ввода символа из другого меню (плагины, символы кода) сразу возвращаться к обычной клавиатуре",
+            settings.symbolMenuReturnToKeyboard
+        ) { KeyboardPrefs.edit(context) { putBoolean("symbol_menu_return_keyboard", it) } }
         ToggleItem(Icons.Rounded.EmojiEmotions, "Кнопка эмодзи", null, settings.showEmojiKey) {
             KeyboardPrefs.edit(context) { putBoolean("show_emoji_key", it) }
         }

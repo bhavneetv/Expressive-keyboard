@@ -1107,16 +1107,36 @@ internal fun KeyboardScreen(
                 .padding(start = settings.sidePaddingDp.dp, end = settings.sidePaddingDp.dp, top = topPad, bottom = effectiveBottomGap),
             verticalArrangement = Arrangement.spacedBy(gap)
         ) {
-            if (settings.editBar && !settings.landscape) EditBar(state, actions, palette)
-            // закреплённая панель функций — одна: если строку инструментов открыли в заголовке или все кнопки скрыты, она не нужна
-            if (settings.pinnedTools && hasToolbarItems && panel == ActivePanel.KEYBOARD && !state.toolbarOpen) {
-                Box(Modifier.fillMaxWidth().height((if (settings.landscape) settings.headerHeightDp - 8f else settings.headerHeightDp).dp), contentAlignment = Alignment.Center) {
-                    ToolbarPill(state, actions, settings, palette)
+            val hideTopBar = !isolated && (state.spaceTrackpadActive || state.spaceCursorMoving)
+            val topBarAlpha by animateFloatAsState(if (hideTopBar) 0f else 1f, tween(150), label = "TopBarCursorHide")
+            if (hasTopBar) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .graphicsLayer { alpha = topBarAlpha }
+                        .then(
+                            if (!hideTopBar) Modifier else Modifier.pointerInput(Unit) {
+                                awaitPointerEventScope {
+                                    while (true) {
+                                        awaitPointerEvent(PointerEventPass.Initial).changes.forEach { it.consume() }
+                                    }
+                                }
+                            }
+                        ),
+                    verticalArrangement = Arrangement.spacedBy(gap)
+                ) {
+                    if (settings.editBar && !settings.landscape) EditBar(state, actions, palette)
+                    // закреплённая панель функций — одна: если строку инструментов открыли в заголовке или все кнопки скрыты, она не нужна
+                    if (settings.pinnedTools && hasToolbarItems && panel == ActivePanel.KEYBOARD && !state.toolbarOpen) {
+                        Box(Modifier.fillMaxWidth().height((if (settings.landscape) settings.headerHeightDp - 8f else settings.headerHeightDp).dp), contentAlignment = Alignment.Center) {
+                            ToolbarPill(state, actions, settings, palette)
+                        }
+                    }
+                    // верхнюю панель можно убрать совсем; если скрыты все кнопки панели инструментов и нет подсказок, строка сворачивается
+                    if (showHeaderBar) {
+                        HeaderBar(state, actions, settings, palette, font, spec, voice)
+                    }
                 }
-            }
-            // верхнюю панель можно убрать совсем; если скрыты все кнопки панели инструментов и нет подсказок, строка сворачивается
-            if (showHeaderBar) {
-                HeaderBar(state, actions, settings, palette, font, spec, voice)
             }
             // Вспомогательные панели (Переводчик, ИИ, поиск эмодзи/GIF) никогда не анимируют высоту окна
             // через expandVertically — иначе WRAP_CONTENT IME-окно и приложение под ним переразмечаются каждый кадр и дёргаются.
@@ -1518,9 +1538,9 @@ private fun KeyGrid(
         }
     }
     val trackpadActive = !isolated && state.spaceTrackpadActive
-    val keyBlur by animateDpAsState(if (trackpadActive) 16.dp else 0.dp, tween(180), label = "TrackpadBlur")
-    val keyDim by animateFloatAsState(if (trackpadActive) 0.26f else 1f, tween(180), label = "TrackpadDim")
-    val keyScale by animateFloatAsState(if (trackpadActive) 0.96f else 1f, tween(180), label = "TrackpadScale")
+    val keyBlur by animateDpAsState(if (trackpadActive) 12.dp else 0.dp, tween(120), label = "TrackpadBlur")
+    val keyDim by animateFloatAsState(if (trackpadActive) 0.26f else 1f, tween(120), label = "TrackpadDim")
+    val keyScale by animateFloatAsState(if (trackpadActive) 0.96f else 1f, tween(120), label = "TrackpadScale")
     val cSettings by rememberUpdatedState(settings)
     val cActions by rememberUpdatedState(actions)
     val trackpadMod = if (trackpad == null) Modifier else Modifier.pointerInput(trackpad) {
@@ -1595,9 +1615,11 @@ private fun KeyGrid(
                     }
                 }
                 if (!anyPressed && trackpad.primaryPointerId == null) {
+                    val wasActive = trackpad.state.spaceTrackpadActive
                     trackpad.set(false, false)
                     secondId = null
                     secondMoved = false
+                    if (wasActive) cActions.spaceCursorEnd()
                 }
             }
         }
@@ -1659,7 +1681,7 @@ private fun KeyGrid(
                         .then(wave?.modifier(rowNorm, colNorm) ?: Modifier)
                         .then(trackpadKeyMod)
                     val baseLabel = when {
-                        key.type == KeyType.SPACE && trackpadActive ->
+                        key.type == KeyType.SPACE && (trackpadActive || state.spaceCursorMoving) ->
                             if (state.spaceTrackpadSelecting) tr("Выделение") else tr("Курсор")
                         key.type == KeyType.SPACE && (settings.incognito || state.autoIncognito) -> "🕶 ${key.label}"
                         key.type == KeyType.GLOBE -> lang.label

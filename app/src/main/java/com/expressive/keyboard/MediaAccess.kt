@@ -21,22 +21,73 @@ import java.io.ByteArrayOutputStream
 
 /** Android uses this component to authorize media-session access and optional event-driven OTP extraction. */
 class MediaListenerService : NotificationListenerService() {
-    override fun onListenerConnected() = ScriptHost.refreshMediaAccess()
-    override fun onListenerDisconnected() = MediaBridge.stop()
+    companion object {
+        @Volatile private var connectedInstance: java.lang.ref.WeakReference<MediaListenerService>? = null
+
+        fun scanRecent(ctx: Context) {
+            val svc = connectedInstance?.get() ?: return
+            KeyboardPrefs.ensureInit(ctx)
+            if (!KeyboardPrefs.current(ctx).oneTapOtp) return
+            runCatching { svc.scanActiveNotifications(ctx) }
+        }
+    }
+
+    override fun onListenerConnected() {
+        connectedInstance = java.lang.ref.WeakReference(this)
+        ScriptHost.refreshMediaAccess()
+        KeyboardPrefs.ensureInit(this)
+        if (KeyboardPrefs.current(this).oneTapOtp) {
+            runCatching { scanActiveNotifications(this) }
+        }
+    }
+
+    override fun onListenerDisconnected() {
+        connectedInstance = null
+        MediaBridge.stop()
+    }
 
     override fun onNotificationPosted(sbn: StatusBarNotification?) {
         val item = sbn ?: return
+        KeyboardPrefs.ensureInit(this)
         if (!KeyboardPrefs.current(this).oneTapOtp) return
-        val n = item.notification ?: return
-        if ((n.flags and (Notification.FLAG_ONGOING_EVENT or Notification.FLAG_GROUP_SUMMARY)) != 0) return
-        val extras = n.extras ?: return
-        val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString().orEmpty()
-        val text = extras.getCharSequence(Notification.EXTRA_TEXT)?.toString().orEmpty()
-        val big = extras.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString().orEmpty()
-        val combined = listOf(title, big.ifBlank { text }).filter { it.isNotBlank() }.joinToString(" ")
-        if (combined.isNotBlank()) {
-            OtpDetector.checkText(combined, item.packageName.orEmpty())
+        processNotification(item)
+    }
+
+    private fun scanActiveNotifications(ctx: Context) {
+        val active = runCatching { activeNotifications }.getOrNull() ?: return
+        val cutoff = System.currentTimeMillis() - 120_000L
+        active
+            .filter { it.postTime >= cutoff }
+            .sortedByDescending { it.postTime }
+            .firstOrNull { processNotification(it) }
+    }
+
+    private fun processNotification(item: StatusBarNotification): Boolean {
+        val n = item.notification ?: return false
+        if ((n.flags and Notification.FLAG_ONGOING_EVENT) != 0) return false
+        val extras = n.extras ?: return false
+        val parts = ArrayList<String>(8)
+        extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()?.trim()?.takeIf { it.isNotEmpty() }?.let { parts += it }
+        extras.getCharSequence(Notification.EXTRA_SUB_TEXT)?.toString()?.trim()?.takeIf { it.isNotEmpty() }?.let { parts += it }
+        extras.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString()?.trim()?.takeIf { it.isNotEmpty() }?.let { parts += it }
+        extras.getCharSequence(Notification.EXTRA_TEXT)?.toString()?.trim()?.takeIf { it.isNotEmpty() }?.let { parts += it }
+        extras.getCharSequence(Notification.EXTRA_SUMMARY_TEXT)?.toString()?.trim()?.takeIf { it.isNotEmpty() }?.let { parts += it }
+        extras.getCharSequenceArray(Notification.EXTRA_TEXT_LINES)?.forEach { line ->
+            line?.toString()?.trim()?.takeIf { it.isNotEmpty() }?.let { parts += it }
         }
+        @Suppress("DEPRECATION")
+        val msgBundles = extras.getParcelableArray(Notification.EXTRA_MESSAGES)
+        msgBundles?.forEach { p ->
+            val b = p as? android.os.Bundle ?: return@forEach
+            b.getCharSequence("text")?.toString()?.trim()?.takeIf { it.isNotEmpty() }?.let { parts += it }
+        }
+        // Pure group summaries without extracted message lines are usually just counts ("2 new messages")
+        if ((n.flags and Notification.FLAG_GROUP_SUMMARY) != 0 && msgBundles.isNullOrEmpty() &&
+            extras.getCharSequenceArray(Notification.EXTRA_TEXT_LINES).isNullOrEmpty()
+        ) return false
+        val combined = parts.distinct().joinToString(" ")
+        if (combined.isBlank()) return false
+        return OtpDetector.checkText(combined, item.packageName.orEmpty(), dedupKey = "${item.key}:${item.postTime}")
     }
 }
 
