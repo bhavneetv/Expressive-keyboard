@@ -34,6 +34,14 @@ class MediaListenerService : NotificationListenerService() {
 
     override fun onListenerConnected() {
         connectedInstance = java.lang.ref.WeakReference(this)
+        if (Build.VERSION.SDK_INT >= 31) {
+            runCatching {
+                migrateNotificationFilter(
+                    FLAG_FILTER_TYPE_CONVERSATIONS or FLAG_FILTER_TYPE_ALERTING or FLAG_FILTER_TYPE_SILENT,
+                    emptyList()
+                )
+            }
+        }
         ScriptHost.refreshMediaAccess()
         KeyboardPrefs.ensureInit(this)
         if (KeyboardPrefs.current(this).oneTapOtp) {
@@ -66,28 +74,39 @@ class MediaListenerService : NotificationListenerService() {
         val n = item.notification ?: return false
         if ((n.flags and Notification.FLAG_ONGOING_EVENT) != 0) return false
         val extras = n.extras ?: return false
-        val parts = ArrayList<String>(8)
-        extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()?.trim()?.takeIf { it.isNotEmpty() }?.let { parts += it }
-        extras.getCharSequence(Notification.EXTRA_SUB_TEXT)?.toString()?.trim()?.takeIf { it.isNotEmpty() }?.let { parts += it }
-        extras.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString()?.trim()?.takeIf { it.isNotEmpty() }?.let { parts += it }
-        extras.getCharSequence(Notification.EXTRA_TEXT)?.toString()?.trim()?.takeIf { it.isNotEmpty() }?.let { parts += it }
-        extras.getCharSequence(Notification.EXTRA_SUMMARY_TEXT)?.toString()?.trim()?.takeIf { it.isNotEmpty() }?.let { parts += it }
-        extras.getCharSequenceArray(Notification.EXTRA_TEXT_LINES)?.forEach { line ->
-            line?.toString()?.trim()?.takeIf { it.isNotEmpty() }?.let { parts += it }
-        }
+        val orderedCandidates = ArrayList<String>(12)
+        // Newest message / line first (WhatsApp MessagingStyle appends latest messages at the end)
         @Suppress("DEPRECATION")
         val msgBundles = extras.getParcelableArray(Notification.EXTRA_MESSAGES)
-        msgBundles?.forEach { p ->
+        msgBundles?.reversed()?.forEach { p ->
             val b = p as? android.os.Bundle ?: return@forEach
-            b.getCharSequence("text")?.toString()?.trim()?.takeIf { it.isNotEmpty() }?.let { parts += it }
+            b.getCharSequence("text")?.toString()?.trim()?.takeIf { it.isNotEmpty() }?.let { orderedCandidates += it }
         }
-        // Pure group summaries without extracted message lines are usually just counts ("2 new messages")
-        if ((n.flags and Notification.FLAG_GROUP_SUMMARY) != 0 && msgBundles.isNullOrEmpty() &&
-            extras.getCharSequenceArray(Notification.EXTRA_TEXT_LINES).isNullOrEmpty()
-        ) return false
-        val combined = parts.distinct().joinToString(" ")
+        val textLines = extras.getCharSequenceArray(Notification.EXTRA_TEXT_LINES)
+        textLines?.reversed()?.forEach { line ->
+            line?.toString()?.trim()?.takeIf { it.isNotEmpty() }?.let { orderedCandidates += it }
+        }
+        if ((n.flags and Notification.FLAG_GROUP_SUMMARY) != 0 && msgBundles.isNullOrEmpty() && textLines.isNullOrEmpty()) {
+            return false
+        }
+        extras.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString()?.trim()?.takeIf { it.isNotEmpty() }?.let { orderedCandidates += it }
+        extras.getCharSequence(Notification.EXTRA_TEXT)?.toString()?.trim()?.takeIf { it.isNotEmpty() }?.let { orderedCandidates += it }
+        extras.getCharSequence(Notification.EXTRA_SUB_TEXT)?.toString()?.trim()?.takeIf { it.isNotEmpty() }?.let { orderedCandidates += it }
+        extras.getCharSequence(Notification.EXTRA_SUMMARY_TEXT)?.toString()?.trim()?.takeIf { it.isNotEmpty() }?.let { orderedCandidates += it }
+        extras.getCharSequence(Notification.EXTRA_INFO_TEXT)?.toString()?.trim()?.takeIf { it.isNotEmpty() }?.let { orderedCandidates += it }
+        extras.getCharSequence(Notification.EXTRA_CONVERSATION_TITLE)?.toString()?.trim()?.takeIf { it.isNotEmpty() }?.let { orderedCandidates += it }
+        extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()?.trim()?.takeIf { it.isNotEmpty() }?.let { orderedCandidates += it }
+        n.actions?.forEach { action ->
+            action?.title?.toString()?.trim()?.takeIf { it.isNotEmpty() }?.let { orderedCandidates += it }
+        }
+        val pkg = item.packageName.orEmpty()
+        val dedup = "${item.key}:${item.postTime}"
+        for (part in orderedCandidates) {
+            if (OtpDetector.checkText(part, pkg, dedupKey = dedup)) return true
+        }
+        val combined = orderedCandidates.distinct().joinToString(" ")
         if (combined.isBlank()) return false
-        return OtpDetector.checkText(combined, item.packageName.orEmpty(), dedupKey = "${item.key}:${item.postTime}")
+        return OtpDetector.checkText(combined, pkg, dedupKey = dedup)
     }
 }
 

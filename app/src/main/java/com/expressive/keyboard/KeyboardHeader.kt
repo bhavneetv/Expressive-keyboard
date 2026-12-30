@@ -165,17 +165,18 @@ internal fun shouldShowHeaderBar(
     if (state.aiBusy || state.voiceCleaning) return true
     if (voice != null && voice.isInlineActive) return true
     if (panel != ActivePanel.KEYBOARD) return true
+    val hasOtpOffer = settings.oneTapOtp && OtpDetector.active() != null
+    if (hasOtpOffer) return true
     if (!settings.showHeader && !state.toolbarOpen) return false
     if (hasToolbarItems) return true
     val hasCandidates = state.candidates.isNotEmpty()
     val hasInline = state.inlineSuggestions.isNotEmpty()
     val effectiveIncognito = settings.incognito || state.autoIncognito
-    val hasOtpOffer = settings.oneTapOtp && OtpDetector.active() != null
     val hasClipOffer = state.clipOffer != null && !effectiveIncognito &&
         (state.clipOfferSecret || (settings.clipboardHistory && !state.passwordField))
     val hasCalc = settings.inlineCalculator && state.calculation != null
     val hasSuggestions = settings.showSuggestions && state.suggestions.any { !it.isEmpty }
-    return hasCandidates || hasInline || hasOtpOffer || hasClipOffer || hasCalc || hasSuggestions
+    return hasCandidates || hasInline || hasClipOffer || hasCalc || hasSuggestions
 }
 
 @Composable

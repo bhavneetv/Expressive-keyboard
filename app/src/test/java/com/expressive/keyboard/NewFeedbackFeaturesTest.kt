@@ -75,6 +75,8 @@ class NewFeedbackFeaturesTest {
         assertEquals("482910", OtpDetector.extract("Your WhatsApp code: 482-910. Don't share."))
         assertEquals("739204", OtpDetector.extract("<#> G-739204 is your Google verification code."))
         assertEquals("591024", OtpDetector.extract("Confirmation number 591024 for your authentication on 30/12/2026"))
+        assertEquals("482910", OtpDetector.extract("OTP:482910 is valid for 10 mins"))
+        assertEquals("918273", OtpDetector.extract("918273 is your secret number. Do not share with anyone."))
         assertEquals("1234", OtpDetector.extract("Код подтверждения: 1234"))
         assertNull(OtpDetector.extract("482910", allowBareCode = false))
         assertEquals("482910", OtpDetector.extract("482910", allowBareCode = true))

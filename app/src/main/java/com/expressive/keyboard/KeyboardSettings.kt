@@ -1231,9 +1231,9 @@ data class OtpOffer(val code: String, val source: String, val expiresAtMs: Long)
 object OtpDetector {
     private const val TTL_MS = 120_000L
     private val contextKeywords = Regex(
-        "(?i)(?:^|[^\\p{L}\\p{N}])(otp|codes?|passcodes?|pins?|verif\\p{L}*|confirm\\p{L}*|security|log ?in|sign[- ]?in|2fa|mfa|totp|auth\\p{L}*|one[- ]?time|secret|single[- ]?use|код\\p{L}*|парол\\p{L}*|подтвержд\\p{L}*|вход\\p{L}*|пин\\p{L}*)(?=[^\\p{L}\\p{N}]|$)"
+        "(?i)(?:^|[^\\p{L}\\p{N}])(otp|codes?|passcodes?|pins?|[mt]pin|epin|verif\\p{L}*|confirm\\p{L}*|security|log ?in|sign[- ]?in|signin|2fa|mfa|totp|auth\\p{L}*|one[- ]?time|onetime|secret|single[- ]?use|valid for|don'?t share|do not share|never share|код\\p{L}*|парол\\p{L}*|подтвержд\\p{L}*|вход\\p{L}*|пин\\p{L}*)(?=[^\\p{L}\\p{N}]|$)"
     )
-    private val otpNumberRegex = Regex("(?<![+\\d/:]|\\d[.,])(\\d{3}[-\\s]?\\d{3}|\\d{4,8})(?![\\d/:]|[.,]\\d)")
+    private val otpNumberRegex = Regex("(?<![+\\d/]|\\d[:.,])(\\d{3}[-\\s]?\\d{3}|\\d{4,8})(?![\\d/]|[:.,]\\d)")
     private val bareOtpRegex = Regex("^(?:[A-Za-z]-)?(\\d{3}[-\\s]?\\d{3}|\\d{4,8})$")
     @Volatile private var dismissedKey: String? = null
     @Volatile private var dismissedAtMs: Long = 0L
@@ -1270,7 +1270,7 @@ object OtpDetector {
 
     fun extract(text: String, allowBareCode: Boolean = false): String? {
         val trimmed = text.trim()
-        if (trimmed.isEmpty() || trimmed.length > 1000) return null
+        if (trimmed.isEmpty() || trimmed.length > 8000) return null
         if (allowBareCode) {
             bareOtpRegex.matchEntire(trimmed)?.let { m ->
                 val raw = m.groupValues[1].replace("-", "").replace(" ", "")

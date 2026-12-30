@@ -487,7 +487,17 @@ internal fun TypingPage(settings: KeyboardSettings, part: SettingsPage, onNaviga
                 onCommit = { v -> KeyboardPrefs.edit(context) { putFloat("idle_ai_delay_sec", v.roundToInt().toFloat()) } }
             )
         }
-        val notifGranted = remember(settings.oneTapOtp) { MediaBridge.hasAccess(context) }
+        var notifGranted by remember(settings.oneTapOtp) { mutableStateOf(MediaBridge.hasAccess(context)) }
+        val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+        DisposableEffect(lifecycleOwner, settings.oneTapOtp) {
+            val obs = androidx.lifecycle.LifecycleEventObserver { _, ev ->
+                if (ev == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
+                    notifGranted = MediaBridge.hasAccess(context)
+                }
+            }
+            lifecycleOwner.lifecycle.addObserver(obs)
+            onDispose { lifecycleOwner.lifecycle.removeObserver(obs) }
+        }
         ToggleItem(
             Icons.Rounded.Password, "Вставка OTP-кодов в 1 касание",
             "Находит одноразовые коды из сообщений, WhatsApp, почты и буфера обмена (только в памяти, не сохраняется)",
@@ -497,7 +507,7 @@ internal fun TypingPage(settings: KeyboardSettings, part: SettingsPage, onNaviga
             ActionItem(
                 Icons.Rounded.NotificationsActive,
                 "Разрешить доступ к уведомлениям для OTP",
-                "Чтобы коды из SMS, WhatsApp и почты появлялись автоматически без копирования",
+                "Чтобы коды из SMS, WhatsApp и почты появлялись автоматически. Если переключатель серый: О приложении → ⋮ → Разрешить ограниченные настройки",
                 onClick = {
                     runCatching {
                         context.startActivity(

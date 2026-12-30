@@ -956,14 +956,22 @@ class ComposeKeyboardService : InputMethodService(),
             kb.openGeneration++
         }
         moveLifecycle(Lifecycle.State.RESUMED)
+        if (settings.oneTapOtp && OtpDetector.active() == null) {
+            MediaListenerService.scanRecent(this)
+        }
+        syncClipboard()
+        // На Android 10+ фокус окна IME может прийти чуть позже onWindowShown — повторно проверяем буфер
+        inputView?.postDelayed({ syncClipboard() }, 200L)
+        if (settings.oneTapOtp) {
+            inputView?.postDelayed({
+                if (isInputViewActuallyShown() && settings.oneTapOtp && OtpDetector.active() == null) {
+                    MediaListenerService.scanRecent(this)
+                    syncClipboard()
+                }
+            }, 450L)
+        }
         if (!isTransientRefocus) {
             voice.refreshPermission()
-            if (settings.oneTapOtp && OtpDetector.active() == null) {
-                MediaListenerService.scanRecent(this)
-            }
-            syncClipboard()
-            // На Android 10+ фокус окна IME может прийти чуть позже onWindowShown — повторно проверяем буфер
-            inputView?.postDelayed({ syncClipboard() }, 200L)
             if (kb.clipOffer?.let { isTemporaryClipOffer(it) } == true &&
                 System.currentTimeMillis() - clipOfferAt > CLIP_OFFER_MS
             ) clearClipOffer()
@@ -4921,10 +4929,18 @@ class ComposeKeyboardService : InputMethodService(),
         val desc = clip.description ?: return false
         if (desc.extras?.getBoolean("android.content.extra.IS_SENSITIVE") != true) return false
         val stamp = if (Build.VERSION.SDK_INT >= 26) desc.timestamp else 0L
-        if (stamp != 0L && stamp == lastClipStamp) return true
-        lastClipStamp = stamp
         val text = clip.getItemAt(0).coerceToText(this)?.toString()?.trim()
         val now = System.currentTimeMillis()
+        if (settings.oneTapOtp && !text.isNullOrEmpty() && (stamp == 0L || now - stamp in 0L..120_000L)) {
+            val clipKey = if (stamp > 0L) "clip:$stamp" else "clip:${text.hashCode()}"
+            if (OtpDetector.checkText(text, "Clipboard", allowBareCode = true, dedupKey = clipKey)) {
+                lastClipStamp = stamp
+                clearClipOffer()
+                return true
+            }
+        }
+        if (stamp != 0L && stamp == lastClipStamp) return true
+        lastClipStamp = stamp
         if (!text.isNullOrEmpty() && stamp > 0 && now - stamp in 0..CLIP_OFFER_MS) {
             kb.clipOffer = text
             kb.clipOfferSecret = true
