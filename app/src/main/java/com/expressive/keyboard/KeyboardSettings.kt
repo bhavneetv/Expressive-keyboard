@@ -419,6 +419,8 @@ data class KeyboardSettings(
     val dynamicZones: Boolean = true,
     /** Голосовой ввод чистится ИИ (без «э-э», повторов и оговорок), если задан ключ ИИ. */
     val aiVoiceCleanup: Boolean = true,
+    val aiUseSymbols: Boolean = true,
+    val aiAllowedSymbols: String = ",.:/;-?!",
     /** Кнопка панели функций в строке подсказок. Без неё и без подсказок панель функций видна всегда. */
     val toolsButton: Boolean = true,
     /** Панель функций закреплена отдельной строкой над подсказками (удержание кнопки панели функций). */
@@ -868,6 +870,8 @@ object KeyboardPrefs {
             correctEverywhere = p.getBoolean("correct_everywhere", true),
             dynamicZones = p.getBoolean("dynamic_zones", true),
             aiVoiceCleanup = p.getBoolean("ai_voice_cleanup", true),
+            aiUseSymbols = p.getBoolean("ai_use_symbols", true),
+            aiAllowedSymbols = p.getString("ai_allowed_symbols", ",.:/;-?!") ?: ",.:/;-?!",
             toolsButton = p.getBoolean("tools_button", true),
             pinnedTools = p.getBoolean("pinned_tools", false),
             holdMode = p.getString("hold_mode", "VARIANTS") ?: "VARIANTS",
@@ -925,12 +929,12 @@ object KeyboardPrefs {
             "show_hints", "show_header", "round_top_without_header", "number_pad", "floating_keyboard", "liquid_glass", "glass_merge", "myanmar_visual", "sinhala_visual", "show_suggestions", "emoji_suggestions", "idle_ai_suggestion", "inline_calculator", "enter_hold_send", "show_mic_button", "suggestions_full_width", "show_emoji_key", "show_globe_key", "panel_animations", "open_animation",
             "backspace_swipe", "fast_backspace_repeat", "swipe_down_hide", "clipboard_history", "clipboard_space_after_paste", "clipboard_pinned_top", "clipboard_hide_on_type", "clipboard_quick_paste", "classic_settings_ui", "show_keyboard_preview", "instant_input", "glide_typing", "glide_trail", "swipe_up_hint",
             "space_long_press", "space_cursor_select", "space_cursor_all_directions", "hold_c_copy", "hold_v_paste", "hold_x_cut", "hold_a_select_all", "hold_z_undo", "hold_y_redo", "auto_pair", "incognito", "auto_incognito_private", "one_tap_otp", "typing_stats_enabled", "dict_auto_download", "punctuation_keys", "smart_punctuation", "static_photo_blur", "dynamic_shadows",
-            "system_spellcheck", "edit_bar", "auto_space_punct", "eco_mode", "eco_press", "eco_panels", "eco_blur", "eco_trail", "eco_preview", "eco_haptics", "eco_sound", "eco_suggestions", "dash_merge", "clip_screenshots", "clip_screenshots_banner_dismissed", "correct_everywhere", "dynamic_zones", "ai_voice_cleanup", "whisper_voice", "kumo_visible", "tools_button", "pinned_tools", "landscape_split", "font_style_user", "apply_font_to_app", "corner_radius_user"
+            "system_spellcheck", "edit_bar", "auto_space_punct", "eco_mode", "eco_press", "eco_panels", "eco_blur", "eco_trail", "eco_preview", "eco_haptics", "eco_sound", "eco_suggestions", "dash_merge", "clip_screenshots", "clip_screenshots_banner_dismissed", "correct_everywhere", "dynamic_zones", "ai_voice_cleanup", "ai_use_symbols", "whisper_voice", "kumo_visible", "tools_button", "pinned_tools", "landscape_split", "font_style_user", "apply_font_to_app", "corner_radius_user"
         ).forEach { put(it, 'b') }
         listOf(
             "theme_mode", "accent_shape_preset", "haptic_mode", "font_style", "color_source", "one_handed", "space_swipe", "space_swipe_vertical", "clipboard_offer_position", "clipboard_compact_offer", "photo_fit",
             "eco_when", "globe_long_press", "tools_long_press", "window_blur", "hold_mode", "ai_provider", "voice_language", "glide_language", "kumo_style", "pro_ai_model", "cloud_worker_url", "space_long_action", "languages", "auto_correct_strength", "translate_target", "gemini_model", "anthropic_model", "openai_model", "groq_model", "openrouter_model", "toolbar_order", "toolbar_hidden", "user_layouts",
-            "space_left_key", "space_right_key", "mic_action", "popup_style", "key_variants", "sound_style", "key_sounds", "emoji_style", "lang_key_mode", "clipboard_keep", "app_language", "design_style", "shape_amount", "skin_plugin", "skin_options", "anim_press", "anim_popup", "anim_panel", "anim_open", "custom_anims", "lang_layouts", "custom_shortcuts", "incognito_apps", "user_snippets"
+            "space_left_key", "space_right_key", "mic_action", "popup_style", "key_variants", "sound_style", "key_sounds", "emoji_style", "lang_key_mode", "clipboard_keep", "app_language", "design_style", "shape_amount", "skin_plugin", "skin_options", "anim_press", "anim_popup", "anim_panel", "anim_open", "custom_anims", "lang_layouts", "custom_shortcuts", "incognito_apps", "user_snippets", "ai_allowed_symbols"
         ).forEach { put(it, 's') }
     }
 
@@ -1222,21 +1226,28 @@ object UserSnippets {
     }
 }
 
-data class OtpOffer(val code: String, val source: String, val expiresAtMs: Long)
+data class OtpOffer(
+    val code: String,
+    val source: String,
+    val expiresAtMs: Long,
+    val timestampMs: Long = 0L,
+    val dedupKey: String = code
+)
 
 /**
  * In-memory only OTP extractor for notifications (Messages, WhatsApp, Email) and clipboard.
- * Never persists OTP text or codes to disk.
+ * Never persists OTP text or codes to disk. Auto-expires after 10 minutes and permanently erases consumed/dismissed OTPs.
  */
 object OtpDetector {
-    private const val TTL_MS = 120_000L
+    const val TTL_MS = 600_000L // 10 minutes
     private val contextKeywords = Regex(
         "(?i)(?:^|[^\\p{L}\\p{N}])(otp|codes?|passcodes?|pins?|[mt]pin|epin|verif\\p{L}*|confirm\\p{L}*|security|log ?in|sign[- ]?in|signin|2fa|mfa|totp|auth\\p{L}*|one[- ]?time|onetime|secret|single[- ]?use|valid for|don'?t share|do not share|never share|код\\p{L}*|парол\\p{L}*|подтвержд\\p{L}*|вход\\p{L}*|пин\\p{L}*)(?=[^\\p{L}\\p{N}]|$)"
     )
     private val otpNumberRegex = Regex("(?<![+\\d/]|\\d[:.,])(\\d{3}[-\\s]?\\d{3}|\\d{4,8})(?![\\d/]|[:.,]\\d)")
     private val bareOtpRegex = Regex("^(?:[A-Za-z]-)?(\\d{3}[-\\s]?\\d{3}|\\d{4,8})$")
-    @Volatile private var dismissedKey: String? = null
-    @Volatile private var dismissedAtMs: Long = 0L
+    private val consumedCodes = java.util.Collections.synchronizedSet(LinkedHashSet<String>())
+    private val consumedDedupKeys = java.util.Collections.synchronizedSet(LinkedHashSet<String>())
+    @Volatile private var lastConsumedEventTimeMs: Long = 0L
 
     var current by androidx.compose.runtime.mutableStateOf<OtpOffer?>(null)
         private set
@@ -1250,20 +1261,47 @@ object OtpDetector {
         }
     }
 
+    private fun rememberConsumed(offer: OtpOffer) {
+        synchronized(consumedCodes) {
+            if (consumedCodes.size > 100) consumedCodes.iterator().let { it.next(); it.remove() }
+            consumedCodes += offer.code
+        }
+        synchronized(consumedDedupKeys) {
+            if (consumedDedupKeys.size > 100) consumedDedupKeys.iterator().let { it.next(); it.remove() }
+            consumedDedupKeys += offer.dedupKey
+        }
+        if (offer.timestampMs > lastConsumedEventTimeMs) {
+            lastConsumedEventTimeMs = offer.timestampMs
+        }
+    }
+
+    fun isConsumed(code: String, dedupKey: String? = null, eventTimeMs: Long = 0L): Boolean {
+        if (code in consumedCodes) return true
+        if (dedupKey != null && dedupKey in consumedDedupKeys) return true
+        if (eventTimeMs > 0L && lastConsumedEventTimeMs > 0L && eventTimeMs < lastConsumedEventTimeMs) return true
+        return false
+    }
+
     fun active(): OtpOffer? {
         val o = current ?: return null
         if (System.currentTimeMillis() > o.expiresAtMs) {
+            rememberConsumed(o)
             updateOffer(null)
             return null
         }
         return o
     }
 
+    /** Permanently erases the active OTP from memory so it never reappears in other apps or tabs. */
     fun clear(remember: Boolean = true) {
         val cur = current
         if (remember && cur != null) {
-            dismissedKey = cur.code
-            dismissedAtMs = System.currentTimeMillis()
+            rememberConsumed(cur)
+        }
+        if (!remember) {
+            consumedCodes.clear()
+            consumedDedupKeys.clear()
+            lastConsumedEventTimeMs = 0L
         }
         updateOffer(null)
     }
@@ -1282,20 +1320,31 @@ object OtpDetector {
         if (matches.isEmpty()) return null
         val best = matches.minByOrNull { m ->
             val dist = kotlin.math.abs(m.range.first - kwMatch.range.first)
-            // Slightly prefer matches that appear right after the keyword
             if (m.range.first >= kwMatch.range.first) dist else dist + 12
         }
         val raw = best?.groupValues?.getOrNull(1).orEmpty().replace("-", "").replace(" ", "")
         return raw.takeIf { it.length in 4..8 && it.all(Char::isDigit) }
     }
 
-    fun checkText(text: String, source: String, allowBareCode: Boolean = false, dedupKey: String? = null): Boolean {
+    fun checkText(
+        text: String,
+        source: String,
+        allowBareCode: Boolean = false,
+        dedupKey: String? = null,
+        eventTimeMs: Long = 0L
+    ): Boolean {
         val code = extract(text, allowBareCode = allowBareCode) ?: return false
         val now = System.currentTimeMillis()
+        val effectiveTime = if (eventTimeMs > 0L) eventTimeMs else now
+        if (now - effectiveTime > TTL_MS) return false
         val key = dedupKey ?: code
-        if ((dismissedKey == code || dismissedKey == key) && now - dismissedAtMs < TTL_MS) return false
-        dismissedKey = null
-        updateOffer(OtpOffer(code, source, now + TTL_MS))
+        if (isConsumed(code, key, eventTimeMs)) return false
+        val existing = active()
+        if (existing != null) {
+            if (existing.timestampMs > 0L && effectiveTime < existing.timestampMs) return false
+            if (existing.code == code && existing.timestampMs >= effectiveTime) return true
+        }
+        updateOffer(OtpOffer(code, source, effectiveTime + TTL_MS, effectiveTime, key))
         return true
     }
 }

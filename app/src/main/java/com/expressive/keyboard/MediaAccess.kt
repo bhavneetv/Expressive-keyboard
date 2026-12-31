@@ -63,17 +63,22 @@ class MediaListenerService : NotificationListenerService() {
 
     private fun scanActiveNotifications(ctx: Context) {
         val active = runCatching { activeNotifications }.getOrNull() ?: return
-        val cutoff = System.currentTimeMillis() - 120_000L
-        active
-            .filter { it.postTime >= cutoff }
-            .sortedByDescending { it.postTime }
-            .firstOrNull { processNotification(it) }
+        val cutoff = System.currentTimeMillis() - OtpDetector.TTL_MS
+        val sorted = active
+            .map { it to maxOf(it.postTime, it.notification?.`when` ?: 0L) }
+            .filter { (_, ts) -> ts >= cutoff }
+            .sortedByDescending { (_, ts) -> ts }
+        for ((sbn, _) in sorted) {
+            if (processNotification(sbn)) return
+        }
     }
 
     private fun processNotification(item: StatusBarNotification): Boolean {
         val n = item.notification ?: return false
         if ((n.flags and Notification.FLAG_ONGOING_EVENT) != 0) return false
         val extras = n.extras ?: return false
+        val eventTime = maxOf(item.postTime, n.`when`)
+        if (System.currentTimeMillis() - eventTime > OtpDetector.TTL_MS) return false
         val orderedCandidates = ArrayList<String>(12)
         // Newest message / line first (WhatsApp MessagingStyle appends latest messages at the end)
         @Suppress("DEPRECATION")
@@ -100,13 +105,17 @@ class MediaListenerService : NotificationListenerService() {
             action?.title?.toString()?.trim()?.takeIf { it.isNotEmpty() }?.let { orderedCandidates += it }
         }
         val pkg = item.packageName.orEmpty()
-        val dedup = "${item.key}:${item.postTime}"
+        // Stop at the newest candidate that yields an OTP so already-used older messages in the same thread never reappear
         for (part in orderedCandidates) {
-            if (OtpDetector.checkText(part, pkg, dedupKey = dedup)) return true
+            val code = OtpDetector.extract(part)
+            if (code != null) {
+                return OtpDetector.checkText(part, pkg, dedupKey = "${item.key}:$eventTime:$code", eventTimeMs = eventTime)
+            }
         }
         val combined = orderedCandidates.distinct().joinToString(" ")
         if (combined.isBlank()) return false
-        return OtpDetector.checkText(combined, pkg, dedupKey = dedup)
+        val code = OtpDetector.extract(combined) ?: return false
+        return OtpDetector.checkText(combined, pkg, dedupKey = "${item.key}:$eventTime:$code", eventTimeMs = eventTime)
     }
 }
 

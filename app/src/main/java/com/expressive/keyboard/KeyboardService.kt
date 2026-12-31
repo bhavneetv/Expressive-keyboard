@@ -956,7 +956,7 @@ class ComposeKeyboardService : InputMethodService(),
             kb.openGeneration++
         }
         moveLifecycle(Lifecycle.State.RESUMED)
-        if (settings.oneTapOtp && OtpDetector.active() == null) {
+        if (settings.oneTapOtp) {
             MediaListenerService.scanRecent(this)
         }
         syncClipboard()
@@ -964,7 +964,7 @@ class ComposeKeyboardService : InputMethodService(),
         inputView?.postDelayed({ syncClipboard() }, 200L)
         if (settings.oneTapOtp) {
             inputView?.postDelayed({
-                if (isInputViewActuallyShown() && settings.oneTapOtp && OtpDetector.active() == null) {
+                if (isInputViewActuallyShown() && settings.oneTapOtp) {
                     MediaListenerService.scanRecent(this)
                     syncClipboard()
                 }
@@ -4486,6 +4486,16 @@ class ComposeKeyboardService : InputMethodService(),
                 kb.aiCanUndo = false
                 return
             }
+            id == "re_run_symbols" -> {
+                if (kb.panel == ActivePanel.AI_GENERATE) {
+                    if (kb.aiGeneratePrompt.isNotBlank() || kb.aiSourcePreview.isNotBlank()) {
+                        triggerAiTool("generate", sound = false)
+                    }
+                } else if (kb.aiSourcePreview.isNotBlank() || kb.aiSuggestions.isNotEmpty() || aiPendingInstruction.isNotBlank()) {
+                    aiRun(aiPendingTask, aiPendingInstruction, sound = false)
+                }
+                return
+            }
             id == "send" -> {
                 val instruction = kb.aiPrompt.trim()
                 if (instruction.isEmpty()) return
@@ -4533,7 +4543,7 @@ class ComposeKeyboardService : InputMethodService(),
             Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
             return
         }
-        val s = settings
+        val s = KeyboardPrefs.current(this)
         val keys = AiKeys.of(s)
         kb.aiBusy = true
         kb.aiTask = task.id
@@ -4557,7 +4567,9 @@ class ComposeKeyboardService : InputMethodService(),
                     kb.language.id.substringBefore('-'),
                     task,
                     instruction,
-                    avoidVariants = existingVariants
+                    avoidVariants = existingVariants,
+                    useSymbols = s.aiUseSymbols,
+                    allowedSymbols = s.aiAllowedSymbols
                 ).also {
                     if (it.isSuccess) delay(MIN_AI_ANIM_MS - (SystemClock.uptimeMillis() - started))
                 }
@@ -4651,14 +4663,14 @@ class ComposeKeyboardService : InputMethodService(),
             Toast.makeText(this, tr("Нет текста для исправления"), Toast.LENGTH_SHORT).show()
             return
         }
-        val s = settings
+        val s = KeyboardPrefs.current(this)
         val keys = AiKeys.of(s)
         kb.aiStatusLabel = tr("Исправляю текст…")
         kb.aiBusy = true
         val started = SystemClock.uptimeMillis()
         serviceScope.launch {
             val r = try {
-                AiFix.fix(this@ComposeKeyboardService, t.text, keys, kb.language.id.substringBefore('-')).also {
+                AiFix.fix(this@ComposeKeyboardService, t.text, keys, kb.language.id.substringBefore('-'), s.aiUseSymbols, s.aiAllowedSymbols).also {
                     // быстрый ответ — дать анимации «зарядиться», чтобы она не мелькнула и не пропала
                     if (it.isSuccess) delay(MIN_AI_ANIM_MS - (SystemClock.uptimeMillis() - started))
                 }
@@ -4885,9 +4897,9 @@ class ComposeKeyboardService : InputMethodService(),
             val stamp = if (Build.VERSION.SDK_INT >= 26) desc?.timestamp ?: 0L else 0L
             val item = clip.getItemAt(0)
             val clipText = item.coerceToText(this)?.toString()?.trim()
-            if (s.oneTapOtp && !clipText.isNullOrEmpty() && (stamp == 0L || System.currentTimeMillis() - stamp in 0L..120_000L)) {
+            if (s.oneTapOtp && !clipText.isNullOrEmpty() && (stamp == 0L || System.currentTimeMillis() - stamp in 0L..OtpDetector.TTL_MS)) {
                 val clipKey = if (stamp > 0L) "clip:$stamp" else "clip:${clipText.hashCode()}"
-                if (OtpDetector.checkText(clipText, "Clipboard", allowBareCode = true, dedupKey = clipKey)) {
+                if (OtpDetector.checkText(clipText, "Clipboard", allowBareCode = true, dedupKey = clipKey, eventTimeMs = stamp)) {
                     lastClipStamp = stamp
                     if (stamp != 0L) dataPrefs().edit().putLong("last_clip_stamp", stamp).apply()
                     return
@@ -4931,9 +4943,9 @@ class ComposeKeyboardService : InputMethodService(),
         val stamp = if (Build.VERSION.SDK_INT >= 26) desc.timestamp else 0L
         val text = clip.getItemAt(0).coerceToText(this)?.toString()?.trim()
         val now = System.currentTimeMillis()
-        if (settings.oneTapOtp && !text.isNullOrEmpty() && (stamp == 0L || now - stamp in 0L..120_000L)) {
+        if (settings.oneTapOtp && !text.isNullOrEmpty() && (stamp == 0L || now - stamp in 0L..OtpDetector.TTL_MS)) {
             val clipKey = if (stamp > 0L) "clip:$stamp" else "clip:${text.hashCode()}"
-            if (OtpDetector.checkText(text, "Clipboard", allowBareCode = true, dedupKey = clipKey)) {
+            if (OtpDetector.checkText(text, "Clipboard", allowBareCode = true, dedupKey = clipKey, eventTimeMs = stamp)) {
                 lastClipStamp = stamp
                 clearClipOffer()
                 return true
@@ -4962,12 +4974,42 @@ class ComposeKeyboardService : InputMethodService(),
     override fun commitOtp(code: String) {
         if (code.isBlank()) return
         HapticsEngine.keyPress(this, inputView, settings, false)
-        OtpDetector.clear()
+        val fromClipboard = OtpDetector.active()?.source == "Clipboard"
+        OtpDetector.clear(remember = true)
+        if (fromClipboard) {
+            clearClipOffer()
+            runCatching {
+                if (Build.VERSION.SDK_INT >= 28) clipboardManager?.clearPrimaryClip()
+                else clipboardManager?.setPrimaryClip(android.content.ClipData.newPlainText("", ""))
+            }
+        }
         commitEditorText(code)
     }
 
     override fun dismissOtp() {
-        OtpDetector.clear()
+        OtpDetector.clear(remember = true)
+    }
+
+    override fun useGeneratedPassword(password: String, copy: Boolean) {
+        if (password.isEmpty()) return
+        HapticsEngine.keyPress(this, inputView, settings, false)
+        if (copy) {
+            runCatching {
+                val cm = clipboardManager ?: (getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager).also { clipboardManager = it }
+                val clip = android.content.ClipData.newPlainText("password", password).apply {
+                    description.extras = android.os.PersistableBundle().apply {
+                        putBoolean("android.content.extra.IS_SENSITIVE", true)
+                    }
+                }
+                cm?.setPrimaryClip(clip)
+                val stamp = if (Build.VERSION.SDK_INT >= 26) cm?.primaryClipDescription?.timestamp ?: 0L else 0L
+                if (stamp > 0L) lastClipStamp = stamp
+                clearClipOffer()
+            }
+        }
+        commitEditorText(password)
+        kb.panel = ActivePanel.KEYBOARD
+        kb.toolbarOpen = false
     }
 
     // ------------------------------------------------------------------ мгновенный ввод и свайп

@@ -295,6 +295,7 @@ interface KeyboardActions {
     fun dismissClipOffer() {}
     fun commitOtp(code: String) {}
     fun dismissOtp() {}
+    fun useGeneratedPassword(password: String, copy: Boolean = true) {}
     /** Удержание кнопки языка, если в настройках выбрано не «список языков». */
     fun globeHold() {}
     /** Следующий включённый язык: кнопка «смена языка» справа вверху. */
@@ -388,6 +389,7 @@ internal class SafeActions(private val a: KeyboardActions, private val onError: 
     override fun dismissClipOffer() = guard { a.dismissClipOffer() }
     override fun commitOtp(code: String) = guard { a.commitOtp(code) }
     override fun dismissOtp() = guard { a.dismissOtp() }
+    override fun useGeneratedPassword(password: String, copy: Boolean) = guard { a.useGeneratedPassword(password, copy) }
     override fun globeHold() = guard { a.globeHold() }
     override fun switchLanguage() = guard { a.switchLanguage() }
     override fun editKey(id: String) = guard { a.editKey(id) }

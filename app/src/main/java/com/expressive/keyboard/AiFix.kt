@@ -266,16 +266,86 @@ object AiFix {
         else -> ""
     }
 
-    private fun cleanResult(raw: String, sourceText: String, task: AiTask): String {
+    private const val SYMBOL_OFF_RULE =
+        "\n- Punctuation rule: Do NOT use commas (,), periods (.), colons (:), semicolons (;), slashes (/), dashes, or any other punctuation symbols, EXCEPT question marks (?) and exclamation marks (!)."
+    private const val FILTERABLE_PUNCT = ",.:;/\\\\—–\\-_()\\[\\]{}\"'«»“”‘’…@#\$%^&*+=|~`<>•·?!"
+
+    val SYMBOL_CHOICES: List<Pair<String, String>> = listOf(
+        "," to "Запятая (,)",
+        "." to "Точка (.)",
+        ":" to "Двоеточие (:)",
+        "/" to "Слэш (/)",
+        ";" to "Точка с запятой (;)",
+        "-" to "Дефис (-)",
+        "?" to "Вопрос (?)",
+        "!" to "Восклицание (!)",
+        "()" to "Скобки ( )",
+        "\"" to "Кавычки (\")"
+    )
+
+    private fun buildSymbolPromptRule(useSymbols: Boolean, allowedSymbols: String): String {
+        if (!useSymbols) return SYMBOL_OFF_RULE
+        val allowed = allowedSymbols.ifEmpty { "" }
+        if (allowed.isEmpty()) {
+            return "\n- Punctuation rule: Do NOT use any punctuation symbols."
+        }
+        val allChars = SYMBOL_CHOICES.flatMap { it.first.toList() }.toSet()
+        if (allChars.all { it in allowed }) return ""
+        val shown = allowed.toList().distinct().joinToString(" ")
+        return "\n- Punctuation rule: You may ONLY use these punctuation symbols: $shown. Do NOT use any other punctuation symbols."
+    }
+
+    fun applySymbolRule(raw: String, useSymbols: Boolean, allowedSymbols: String = ",.:/;-?!"): String {
+        if (raw.isEmpty()) return raw
+        val effectiveAllowed: Set<Char> = if (!useSymbols) {
+            setOf('?', '!')
+        } else {
+            val s = HashSet<Char>()
+            for (c in allowedSymbols) {
+                s += c
+                if (c == '-') { s += '—'; s += '–' }
+                if (c == '"') { s += '«'; s += '»'; s += '“'; s += '”'; s += '\'' ; s += '‘'; s += '’' }
+            }
+            s
+        }
+        val parts = raw.split("|||")
+        return parts.joinToString(" ||| ") { part ->
+            val sb = StringBuilder(part.length)
+            for (i in part.indices) {
+                val ch = part[i]
+                if (ch in FILTERABLE_PUNCT && ch !in effectiveAllowed) {
+                    val prevNonSpace = i > 0 && !part[i - 1].isWhitespace()
+                    val nextNonSpace = i + 1 < part.length && !part[i + 1].isWhitespace()
+                    if ((ch == '/' || ch == '—' || ch == '–' || ch == '-') && prevNonSpace && nextNonSpace) {
+                        sb.append(' ')
+                    }
+                } else {
+                    sb.append(ch)
+                }
+            }
+            sb.toString()
+                .replace(Regex("[ \\t]{2,}"), " ")
+                .replace(Regex(" +([?!\\n])"), "$1")
+                .replace(Regex("(?m)^ +| +$"), "")
+        }.trim()
+    }
+
+    private fun cleanResult(
+        raw: String,
+        sourceText: String,
+        task: AiTask,
+        useSymbols: Boolean = true,
+        allowedSymbols: String = ",.:/;-?!"
+    ): String {
         var out = raw.replace(THINK, "").trim()
-        if (task == AiTask.REPHRASE || task == AiTask.SMART_REPLY) return out
+        if (task == AiTask.REPHRASE || task == AiTask.SMART_REPLY) return applySymbolRule(out, useSymbols, allowedSymbols)
         val preamble = Regex("^(?:here(?:'s| is)\\b[^:\\n]{0,60}:|sure[,!.]?|certainly[,!.]?|corrected text:|rewritten text:|output:)\\s*", RegexOption.IGNORE_CASE)
         out = out.replaceFirst(preamble, "").trim()
         val srcQuoted = sourceText.trim().let { (it.startsWith('"') && it.endsWith('"')) || (it.startsWith('«') && it.endsWith('»')) }
         if (!srcQuoted && out.length >= 2 && ((out.startsWith('"') && out.endsWith('"')) || (out.startsWith('«') && out.endsWith('»')))) {
             out = out.substring(1, out.length - 1).trim()
         }
-        return out
+        return applySymbolRule(out, useSymbols, allowedSymbols)
     }
 
     /**
@@ -289,9 +359,11 @@ object AiFix {
         lang: String,
         task: AiTask,
         instruction: String = "",
-        avoidVariants: List<String> = emptyList()
+        avoidVariants: List<String> = emptyList(),
+        useSymbols: Boolean = true,
+        allowedSymbols: String = ",.:/;-?!"
     ): Result<Pair<String, AiTarget>> = withContext(Dispatchers.IO) {
-        if (task == AiTask.PROOFREAD && avoidVariants.isEmpty()) return@withContext fix(context, text, keys, lang)
+        if (task == AiTask.PROOFREAD && avoidVariants.isEmpty()) return@withContext fix(context, text, keys, lang, useSymbols, allowedSymbols)
         if (text.isBlank() && task != AiTask.CUSTOM) return@withContext Result.failure(IllegalArgumentException(tr("Нет текста")))
         if (text.length > MAX_CHARS) return@withContext Result.failure(IllegalArgumentException(tr("Слишком длинный текст")))
         val order = llmOrder(keys)
@@ -302,14 +374,15 @@ object AiFix {
             "\n\nGenerate a noticeably DIFFERENT version. Do NOT repeat or closely paraphrase any of these:\n" +
                 avoidVariants.takeLast(4).joinToString("\n") { "- $it" }
         }
+        val symbolRule = buildSymbolPromptRule(useSymbols, allowedSymbols)
         val effectivePrompt = if (task == AiTask.PROOFREAD) {
             "Fix spelling, grammar, and punctuation, or offer a clean slightly improved phrasing."
         } else task.prompt
         val (system, user) = when {
-            task == AiTask.CUSTOM && text.isBlank() -> GENERATE to "Request: $instruction$avoidNote"
-            task == AiTask.CUSTOM -> CUSTOM to "Instruction: $instruction$avoidNote\n\nText:\n$text"
-            task == AiTask.DICTATION -> DICTATION to text
-            else -> REWRITE to "Task: $effectivePrompt$avoidNote\n\nText:\n$text"
+            task == AiTask.CUSTOM && text.isBlank() -> (GENERATE + symbolRule) to "Request: $instruction$avoidNote"
+            task == AiTask.CUSTOM -> (CUSTOM + symbolRule) to "Instruction: $instruction$avoidNote\n\nText:\n$text"
+            task == AiTask.DICTATION -> (DICTATION + symbolRule) to text
+            else -> (REWRITE + symbolRule) to "Task: $effectivePrompt$avoidNote\n\nText:\n$text"
         }
         val temp = when {
             avoidVariants.isNotEmpty() -> 0.85
@@ -322,12 +395,12 @@ object AiFix {
                 val out0 = if (p.provider == AiProvider.CLOUD) {
                     val workerTask = if (task == AiTask.DICTATION) "voice_clean" else "text_edit"
                     val cloudMode = if (task == AiTask.REPHRASE) AiTask.CUSTOM.id else task.id
-                    val cloudInstruction = if (task == AiTask.REPHRASE) task.prompt + avoidNote else instruction + avoidNote
+                    val cloudInstruction = (if (task == AiTask.REPHRASE) task.prompt + avoidNote else instruction + avoidNote) + symbolRule
                     ExpressiveCloud.requestTextOrVoice(context, workerTask, text, cloudMode, cloudInstruction, lang).text
                 } else {
                     ask(p, system, user, keys, temp)
                 }
-                val cleaned = cleanResult(out0, text, task)
+                val cleaned = cleanResult(out0, text, task, useSymbols, allowedSymbols)
                 return@withContext Result.success((if (task == AiTask.CONTINUE) cleaned.trimEnd() else cleaned) to p)
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
@@ -395,7 +468,14 @@ object AiFix {
     }
 
     /** Исправленный текст и кто исправлял, или понятная ошибка. lang — код языка клавиатуры (ru, en, …). */
-    suspend fun fix(context: Context, text: String, keys: AiKeys, lang: String): Result<Pair<String, AiTarget>> =
+    suspend fun fix(
+        context: Context,
+        text: String,
+        keys: AiKeys,
+        lang: String,
+        useSymbols: Boolean = true,
+        allowedSymbols: String = ",.:/;-?!"
+    ): Result<Pair<String, AiTarget>> =
         withContext(Dispatchers.IO) {
             if (text.isBlank()) return@withContext Result.failure(IllegalArgumentException(tr("Нет текста")))
             if (text.length > MAX_CHARS) return@withContext Result.failure(IllegalArgumentException(tr("Слишком длинный текст")))
@@ -407,7 +487,8 @@ object AiFix {
             var last: Throwable? = null
             for (p in order) {
                 try {
-                    return@withContext Result.success(run(p, context, text, keys, lang) to p)
+                    val fixed = applySymbolRule(run(p, context, text, keys, lang, useSymbols, allowedSymbols), useSymbols, allowedSymbols)
+                    return@withContext Result.success(fixed to p)
                 } catch (e: kotlinx.coroutines.CancellationException) {
                     throw e
                 } catch (e: Throwable) {
@@ -420,26 +501,38 @@ object AiFix {
             Result.failure(last ?: IllegalStateException(tr("Не удалось исправить текст")))
         }
 
-    private fun run(t: AiTarget, context: Context, text: String, keys: AiKeys, lang: String): String = when (val p = t.provider) {
-        AiProvider.CLOUD -> ExpressiveCloud.requestTextOrVoice(context, "text_edit", text, "proofread", "", lang).text
-        AiProvider.CUSTOM -> custom(t.custom ?: throw Skip(tr("Свой сервис не найден")), text, SYSTEM)
-        AiProvider.NANO -> nano(context, text, lang)
-        AiProvider.GEMINI -> gemini(text, keys.gemini.trim().ifBlank { throw Skip(tr("Не задан ключ {0}", "Gemini")) }, SYSTEM, keys.models.gemini.ifBlank { GEMINI_MODEL })
-        AiProvider.CLAUDE -> claude(text, keys.claude.trim().ifBlank { throw Skip(tr("Не задан ключ {0}", "Claude")) }, SYSTEM, keys.models.claude.ifBlank { CLAUDE_MODEL })
-        AiProvider.OPENAI -> openAiCompatible(
-            "https://api.openai.com/v1", keys.models.openai.ifBlank { OPENAI_MODEL }, text,
-            keys.openai.trim().ifBlank { throw Skip(tr("Не задан ключ {0}", "OpenAI")) }, "OpenAI"
-        )
-        AiProvider.GROQ -> openAiCompatible(
-            "https://api.groq.com/openai/v1", keys.models.groq.ifBlank { GROQ_MODEL }, text,
-            keys.groq.trim().ifBlank { throw Skip(tr("Не задан ключ {0}", "Groq")) }, "Groq", temperature = 0.2
-        )
-        AiProvider.OPENROUTER -> openAiCompatible(
-            "https://openrouter.ai/api/v1", keys.models.openrouter.ifBlank { OPENROUTER_MODEL }, text,
-            keys.openrouter.trim().ifBlank { throw Skip(tr("Не задан ключ {0}", "OpenRouter")) }, "OpenRouter"
-        )
-        AiProvider.LANGUAGETOOL -> languageTool(text, lang)
-        AiProvider.AUTO -> throw IllegalStateException("auto")
+    private fun run(
+        t: AiTarget,
+        context: Context,
+        text: String,
+        keys: AiKeys,
+        lang: String,
+        useSymbols: Boolean = true,
+        allowedSymbols: String = ",.:/;-?!"
+    ): String {
+        val rule = buildSymbolPromptRule(useSymbols, allowedSymbols)
+        val sys = SYSTEM + rule
+        return when (val p = t.provider) {
+            AiProvider.CLOUD -> ExpressiveCloud.requestTextOrVoice(context, "text_edit", text, "proofread", rule, lang).text
+            AiProvider.CUSTOM -> custom(t.custom ?: throw Skip(tr("Свой сервис не найден")), text, sys)
+            AiProvider.NANO -> nano(context, text, lang)
+            AiProvider.GEMINI -> gemini(text, keys.gemini.trim().ifBlank { throw Skip(tr("Не задан ключ {0}", "Gemini")) }, sys, keys.models.gemini.ifBlank { GEMINI_MODEL })
+            AiProvider.CLAUDE -> claude(text, keys.claude.trim().ifBlank { throw Skip(tr("Не задан ключ {0}", "Claude")) }, sys, keys.models.claude.ifBlank { CLAUDE_MODEL })
+            AiProvider.OPENAI -> openAiCompatible(
+                "https://api.openai.com/v1", keys.models.openai.ifBlank { OPENAI_MODEL }, text,
+                keys.openai.trim().ifBlank { throw Skip(tr("Не задан ключ {0}", "OpenAI")) }, "OpenAI", system = sys
+            )
+            AiProvider.GROQ -> openAiCompatible(
+                "https://api.groq.com/openai/v1", keys.models.groq.ifBlank { GROQ_MODEL }, text,
+                keys.groq.trim().ifBlank { throw Skip(tr("Не задан ключ {0}", "Groq")) }, "Groq", system = sys, temperature = 0.2
+            )
+            AiProvider.OPENROUTER -> openAiCompatible(
+                "https://openrouter.ai/api/v1", keys.models.openrouter.ifBlank { OPENROUTER_MODEL }, text,
+                keys.openrouter.trim().ifBlank { throw Skip(tr("Не задан ключ {0}", "OpenRouter")) }, "OpenRouter", system = sys
+            )
+            AiProvider.LANGUAGETOOL -> languageTool(text, lang)
+            AiProvider.AUTO -> throw IllegalStateException("auto")
+        }
     }
 
     // ------------------------------------------------------------------ Gemini Nano на телефоне

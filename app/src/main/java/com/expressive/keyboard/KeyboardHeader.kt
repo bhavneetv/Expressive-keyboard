@@ -166,7 +166,7 @@ internal fun shouldShowHeaderBar(
     if (voice != null && voice.isInlineActive) return true
     if (panel != ActivePanel.KEYBOARD) return true
     val hasOtpOffer = settings.oneTapOtp && OtpDetector.active() != null
-    if (hasOtpOffer) return true
+    if (hasOtpOffer || state.passwordField) return true
     if (!settings.showHeader && !state.toolbarOpen) return false
     if (hasToolbarItems) return true
     val hasCandidates = state.candidates.isNotEmpty()
@@ -509,6 +509,11 @@ internal fun HeaderBar(
             }
         }
         if (compactOffer && settings.clipboardCompactOffer == "RIGHT") CompactClipOffer(actions, palette, button)
+        if (state.passwordField && panel == ActivePanel.KEYBOARD && !isolated) {
+            headerButton({ actions.togglePanel(ActivePanel.PASSWORD_GEN) }, null) {
+                Icon(Icons.Rounded.Password, tr("Генератор паролей"), tint = btnFg, modifier = Modifier.size(21.dp))
+            }
+        }
         if (showRightButton) {
             // правая кнопка: микрофон или другое действие из настроек («Кнопка справа»)
             val act = settings.micAction

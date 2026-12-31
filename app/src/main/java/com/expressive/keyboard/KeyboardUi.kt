@@ -1200,7 +1200,7 @@ internal fun KeyboardScreen(
                     val bodyPanel = when {
                         panel == ActivePanel.AI_GENERATE && !state.aiGenerateEditing -> ActivePanel.AI_GENERATE
                         panel == ActivePanel.EMOJI || panel == ActivePanel.GIF || panel == ActivePanel.CLIPBOARD ||
-                            panel == ActivePanel.VOICE || panel == ActivePanel.PLUGINS || panel == ActivePanel.SNIPPETS || panel == ActivePanel.AI_WRITE -> panel
+                            panel == ActivePanel.VOICE || panel == ActivePanel.PLUGINS || panel == ActivePanel.SNIPPETS || panel == ActivePanel.PASSWORD_GEN || panel == ActivePanel.AI_WRITE -> panel
                         else -> ActivePanel.KEYBOARD
                     }
                     val targetBody = if (bodyPanel == ActivePanel.KEYBOARD) {
@@ -1389,6 +1389,7 @@ private fun PanelBody(
         target.panel == ActivePanel.VOICE ||
         target.panel == ActivePanel.PLUGINS ||
         target.panel == ActivePanel.SNIPPETS ||
+        target.panel == ActivePanel.PASSWORD_GEN ||
         target.panel == ActivePanel.AI_WRITE ||
         target.panel == ActivePanel.AI_GENERATE
     if (isPanel) {
@@ -1410,6 +1411,7 @@ private fun PanelBody(
                 ActivePanel.VOICE -> VoicePanel(state, actions, voice, palette, font, spec)
                 ActivePanel.PLUGINS -> PluginsPanel(state, actions, palette, font)
                 ActivePanel.SNIPPETS -> SnippetsPanel(actions, settings, palette, font)
+                ActivePanel.PASSWORD_GEN -> PasswordGeneratorPanel(actions, palette, font)
                 ActivePanel.AI_WRITE -> AiWritingPanel(state, actions, palette, font)
                 ActivePanel.AI_GENERATE -> AiGeneratePanel(state, actions, palette, font)
                 else -> Unit
